@@ -377,3 +377,27 @@ Implemented the next top 3 architectural upgrades:
 - `benchmarks/bench_scaling.py` (`build/bin/ironflare-core`):
   - `N = 50,000` MIR ops: **`3.44 ms`** median (`14.53M` MIR ops/s), Peak RSS
     **`3.59 MiB`**.
+
+---
+
+## 2026-12-09 — Phase 7.1: Head-to-Head Benchmark Harness & `README.md` Comparison vs. Google's Anneal
+
+### Summary
+- Added `benchmarks/bench_vs_anneal.py`: reproducible head-to-head benchmark
+  runner across 7 Anneal-parity workloads (scalar `zero()` core-only and
+  end-to-end with `rustc`, Profile v2 guarded slice + `ironflare-replay`,
+  10-function `--batch` crate, 10k/50k MIR op chains, and 1M-interval SIMD
+  batch VCGen), with automatic side-by-side upstream execution via
+  `GOOGLE_ANNEAL_BIN` on x86-64 Linux hosts.
+- Updated `README.md` with exact measured IronFlare results and a transparent,
+  source-anchored comparison against `google/anneal` (`docs/alpha.md`,
+  `skills/proof-scaling/SKILL.md`, `ci/anneal-lean-run`).
+
+### Verification & Measured Results
+- Command: `python3 benchmarks/bench_vs_anneal.py`
+- Scalar `zero()` core-only: **`3.20 ms`** | **`2.06 MiB` Peak RSS**
+- Scalar `zero()` end-to-end (`rustc` + CLI): **`139.82 ms`** | **`82.09 MiB` Peak RSS**
+- Profile v2 out-of-process Ring-0 replay: **`3.33 ms`** | **`1.97 MiB` Peak RSS**
+- 10-function crate `--batch`: **`2.99 ms`** | **`2.06 MiB` Peak RSS**
+- 50,000 MIR ops: **`3.77 ms`** | **`3.59 MiB` Peak RSS**
+- 1,000,000 SIMD `<4 x i64>` intervals: **`3.28 ms`** | **`1.34 MiB` Peak RSS**

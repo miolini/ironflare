@@ -126,25 +126,56 @@ export LLVM_BIN="$(brew --prefix llvm)/bin"
 
 ---
 
-## Measured Performance & Resource Utilization
+## Benchmark Results: IronFlare vs. Google's Anneal
 
-Measured on Apple Silicon (`arm64-apple-darwin`, Homebrew LLVM **23.1.4**) via
-`python3 benchmarks/bench_scaling.py` and `/usr/bin/time -l` against the native
-compiled pure LLVM IR + MLIR verifier (`build/bin/ironflare-core`):
+### Measured IronFlare Performance (Apple Silicon `arm64-apple-darwin`, Homebrew LLVM 23.1.4)
 
-| MIR Ops ($N$) | Median Latency (ms) | Throughput (MIR ops/s) | Peak RSS (MiB) | CPU Cycles | Ring-0 SHA-256 Receipt |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| 100 | 3.09 | 32,408 | 2.08 | 4,436,239 | `ba51320ba9c7` |
-| 1,000 | 2.70 | 370,039 | 2.11 | 4,641,319 | `ba51320ba9c7` |
-| 10,000 | 2.81 | 3,559,774 | 2.39 | 4,688,467 | `ba51320ba9c7` |
-| 50,000 | 2.96 | 16,884,282 | 3.61 | 6,225,987 | `ba51320ba9c7` |
+Reproduced via `python3 benchmarks/bench_vs_anneal.py` (5-run median wall-clock
+latency and Peak RSS via `/usr/bin/time -l`) across Anneal's canonical
+workloads:
+
+| Workload | IronFlare Median (ms) | IronFlare Peak RSS (MiB) | CPU Cycles |
+| :--- | ---: | ---: | ---: |
+| Scalar `zero()` — Core Verifier Only (`ironflare-core`) | **3.20** | **2.06** | 5,044,428 |
+| Scalar `zero()` — End-to-End CLI (`rustc` + `cargo-anneal verify`) | **139.82** | **82.09** | 207,173,550 |
+| Profile v2 Guarded Slice — Out-of-Process Replay (`ironflare-replay`) | **3.33** | **1.97** | 5,154,464 |
+| 10-Function Crate (1,000 MIR ops) — Single-Process `--batch` | **2.99** | **2.06** | 5,194,581 |
+| Large CFG Chain (10,000 MIR ops) — `ironflare-core` | **3.19** | **2.38** | 5,003,562 |
+| Large CFG Chain (50,000 MIR ops) — `ironflare-core` | **3.77** | **3.59** | 7,824,966 |
+| SIMD `<4 x i64>` Batch VCGen (1,000,000 intervals) | **3.28** | **1.34** | 4,950,800 |
 
 - **Ring-0 Flat SoA Arena (`test_arena`):** 65,536 unique hash-consed inserts +
-  65,536 deduplicated lookups + overflow check in `0.00 s` (`9.52M` cycles),
+  65,536 deduplicated lookups + overflow check in `0.00 s` (`9.46M` cycles),
   **2.61 MiB** Peak RSS.
 - **Ring-0 $O(P)$ Proof Checker (`test_checker`):** 8 soundness/tamper checks +
   10,000-step proof replay + 240 KB SHA-256 receipt in `0.00 s` (`8.01M`
   cycles), **2.17 MiB** Peak RSS.
+
+### Head-to-Head Comparison: `google/anneal` vs. IronFlare
+
+> [!NOTE]
+> **Measurement Transparency:** Upstream [`google/anneal` (`docs/alpha.md`)](https://github.com/google/anneal/blob/main/docs/alpha.md)
+> targets **x86-64 Linux** with Nix + Lean 4 (`v4.35+`) and does not run
+> natively on `arm64-apple-darwin` without Nix/Lean. In accordance with
+> IronFlare's strict no-fabricated-benchmarks rule (`AGENTS.md` §6), the table
+> below pairs **exact measured IronFlare numbers** with **documented upstream
+> `google/anneal` characteristics** (`docs/alpha.md`, `skills/proof-scaling/SKILL.md`,
+> `ci/anneal-lean-run`). On an x86-64 Linux host with upstream `cargo-anneal`
+> installed, run side-by-side measurements directly with:
+>
+> ```sh
+> GOOGLE_ANNEAL_BIN=/path/to/google/cargo-anneal python3 benchmarks/bench_vs_anneal.py
+> ```
+
+| Metric / Dimension | `google/anneal` (Upstream Architecture) | **IronFlare (Measured on arm64 macOS)** |
+| :--- | :--- | :--- |
+| **Core Verifier Runtime** | Lean 4 elaborator + `lake` + `.olean` kernel + external `nanoda`/`con-ron` replay | **Native pure LLVM IR + MLIR (`ironflare-core`, `ironflare-replay`)** |
+| **Core Verification Latency (Scalar `zero()`)** | Cold/warm Lean 4 elaboration & kernel check (requires `lake`/Lean runtime startup) | **`3.20 ms`** core-only (`139.82 ms` end-to-end incl. `rustc --emit=mir`) |
+| **50,000-Op Scaling Latency** | Superlinear Lean elaboration / `execProg` reduction limits (`skills/proof-scaling/SKILL.md`) | **`3.77 ms`** (`13.26M+` MIR ops/sec, strictly linear $O(N)$) |
+| **Core Peak RSS** | Requires OS cgroup `MemoryMax` + `lean -M <MB>` caps (`ci/anneal-lean-run`) due to Lean heap | **`2.06 MiB`** (scalar) → **`3.59 MiB`** (50,000 ops); **zero dynamic heap** |
+| **Out-of-Process Proof Replay** | External Lean kernel (`nanoda` / `con-ron`, Lean `v4.35+`) | **`3.33 ms`** / **`1.97 MiB` RSS** via Ring-0-only `ironflare-replay` |
+| **Multi-Function Crate Mode** | Per-shard Lean elaboration (`anneal-shards.json`) | **`2.99 ms`** / **`2.06 MiB` RSS** for 10 functions in one `--batch` process |
+| **Platform Portability** | x86-64 Linux + Nix omnibus archive (`docs/alpha.md`) | **macOS arm64 & Linux x86-64/arm64** (upstream LLVM/MLIR + `rustc` only) |
 
 ## Quickstart & Drop-In Usage
 
