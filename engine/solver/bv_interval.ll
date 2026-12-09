@@ -390,13 +390,22 @@ op_add_unchk:
   %au_is_ov = icmp ne i32 %au_ov, 0
   br i1 %au_is_ov, label %ret_ub, label %op_add_store
 op_add_wrap:
+  %aw_lc = icmp eq i64 %llo, %lhi
+  %aw_rc = icmp eq i64 %rlo, %rhi
+  %aw_bc = and i1 %aw_lc, %aw_rc
+  br i1 %aw_bc, label %op_add_wrap_c, label %op_add_wrap_i
+op_add_wrap_c:
+  %awc_ev = call { i64, i32 } @if_mir_v1_eval_binop(i32 15, i64 %llo, i64 %rlo, i32 %bits, i32 0, i32 0)
+  %awc_v  = extractvalue { i64, i32 } %awc_ev, 0
+  br label %op_add_store
+op_add_wrap_i:
   %aw = call { i64, i64, i32 } @if_vcgen_interval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
   %aw_lo = extractvalue { i64, i64, i32 } %aw, 0
   %aw_hi = extractvalue { i64, i64, i32 } %aw, 1
   br label %op_add_store
 op_add_store:
-  %as_lo = phi i64 [ %ac_lo, %op_add_chk ], [ %au_lo, %op_add_unchk ], [ %aw_lo, %op_add_wrap ]
-  %as_hi = phi i64 [ %ac_hi, %op_add_chk ], [ %au_hi, %op_add_unchk ], [ %aw_hi, %op_add_wrap ]
+  %as_lo = phi i64 [ %ac_lo, %op_add_chk ], [ %au_lo, %op_add_unchk ], [ %awc_v, %op_add_wrap_c ], [ %aw_lo, %op_add_wrap_i ]
+  %as_hi = phi i64 [ %ac_hi, %op_add_chk ], [ %au_hi, %op_add_unchk ], [ %awc_v, %op_add_wrap_c ], [ %aw_hi, %op_add_wrap_i ]
   store i64 %as_lo, ptr %p_dlo, align 8
   store i64 %as_hi, ptr %p_dhi, align 8
   %as_nz = icmp ugt i64 %as_lo, 0

@@ -128,8 +128,12 @@ test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(B
 	@echo "[test] PASS: test_pipeline"
 	@echo "[test] Running Drop-In cargo-anneal CLI parity & rustc MIR test suite..."
 	@python3 tests/test_cli_parity.py
+	@echo "[test] Running Differential test suite vs rustc -O0/-O2..."
+	@python3 tests/diff_rustc.py
 
-bench: $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
+bench: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
+	@echo "[bench] Asymptotic scaling & Peak RSS benchmark (N = 100 .. 50,000 MIR ops):"
+	@python3 benchmarks/bench_scaling.py
 	@echo "[bench] Ring-0 arena (65,536 inserts + 65,536 lookups + overflow):"
 	@/usr/bin/time -l $(BIN_DIR)/test_arena
 	@echo "[bench] Ring-0 checker (8 soundness checks + 10,000-step O(P) proof + SHA-256 receipt):"

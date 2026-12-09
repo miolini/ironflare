@@ -90,6 +90,8 @@ class CapturedFunction:
 def type_to_bits(ty: str) -> Tuple[int, int]:
     """Return (bitwidth, required_profile) for a Rust MIR type string."""
     t = ty.strip()
+    if t.startswith("(") and "," in t:
+        t = t[1:].split(",", 1)[0].strip()
     if any(tok in t for tok in ("&[", "&mut [", "*const", "*mut", "[u", "[i")):
         return 64, 2
     if t in ("u8", "i8", "bool"):
@@ -287,8 +289,8 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
             bits = cf.local_bits.get(dst, 64)
             max_local = max(max_local, dst)
 
-            # Checked tuple extraction: `_dst = move (_X.0)`
-            tup_m = re.match(r"(?:move|copy)\s*\(_(\d+)\.0\)", rhs_expr)
+            # Checked tuple extraction: `_dst = move (_X.0: u64)` or `move (_X.0)`
+            tup_m = re.match(r"(?:move|copy)\s*\(_(\d+)\.0(?:\s*:[^)]+)?\)", rhs_expr)
             if tup_m:
                 src = int(tup_m.group(1))
                 cf.insts.append(MirInst(MIR_COPY, dst=dst, lhs=src, bits=bits))

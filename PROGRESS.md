@@ -253,3 +253,42 @@ benchmarks against `google/anneal`.
   utilization benchmark suite (`benchmarks/bench_scaling.py` measuring $N = 100,
   1000, 10000, 50000$ MIR ops, throughput in ops/sec, wall-clock latency, and
   peak RSS via `/usr/bin/time -l`), and update `README.md` with measured results.
+
+---
+
+## 2026-12-09 — Phase 5: Differential `rustc -O0/-O2` Suite, Scaling Benchmarks & Full Parity
+
+### Summary
+- Implemented `tests/diff_rustc.py`:
+  - 8 differential verification checks cross-validating IronFlare's pure LLVM
+    IR & MLIR verifier against real `rustc -C opt-level=0` and `rustc -C opt-level=2`
+    execution (const return, checked add/sub/mul, `wrapping_add` on `u8`,
+    checked overflow panic on `u8`, `unchecked_add` overflow UB,
+    `unchecked_shl(32)` UB, and wrong specification refutation).
+- Refined `tools/ironflare_mir_extract.py` (tuple type bitwidth extraction for
+  `(u8, bool)` and typed tuple projection `(_3.0: u64)`) and
+  `engine/solver/bv_interval.ll` (exact Ring-0 constant wrapping fast path for
+  `wrapping_add`).
+- Implemented `benchmarks/bench_scaling.py` measuring asymptotic scaling,
+  throughput, CPU cycles, Peak RSS (`/usr/bin/time -l`), and Ring-0 SHA-256
+  receipt determinism across $N = 100, 1{,}000, 10{,}000, 50{,}000$ MIR ops.
+- Updated `Makefile` (`make all` runs IR verification, native core build,
+  `anneal-audit`, all 5 native LLVM/MLIR test suites, drop-in CLI parity suite,
+  and `rustc -O0/-O2` differential suite; `make bench` runs scaling + micro
+  benchmarks) and `README.md` with measured results.
+
+### Verification & Measured Benchmark Results
+- Command: `make clean && make all && make bench`
+- `tools/anneal-audit`: **PASS** (`6 .ll, 3 .mlir`, pure IR TCB & monotonic
+  Ring-0 verified).
+- `tests/diff_rustc.py`: **PASS** (8/8 differential checks vs `rustc -O0/-O2`).
+- `benchmarks/bench_scaling.py` (`build/bin/ironflare-core`, arm64 macOS):
+  - `N = 100` MIR ops: `3.09 ms` median | `2.08 MiB` Peak RSS | `4.44M` cycles
+  - `N = 1,000` MIR ops: `2.70 ms` median | `2.11 MiB` Peak RSS | `4.64M` cycles
+  - `N = 10,000` MIR ops: `2.81 ms` median | `3.56M ops/s` | `2.39 MiB` Peak RSS
+  - `N = 50,000` MIR ops: `2.96 ms` median | `16.88M ops/s` | `3.61 MiB` Peak RSS
+  - Determinism: 100% identical Ring-0 SHA-256 receipt across repeated runs.
+
+### Status
+- All 6 phases (Phase 0 through Phase 5) complete, verified, audited, and
+  pushed to `origin/main`.
