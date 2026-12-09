@@ -122,3 +122,45 @@ benchmarks against `google/anneal`.
   `trusted/semantics/mir_v2.mlir` (Profile v2 slices, arrays, bounds checks,
   raw pointer alignment/provenance, and Tree Borrows permission model), lowered
   via `mlir-opt` + `mlir-translate` and verified with pure IR unit tests.
+
+---
+
+## 2026-12-09 — Phase 2: Ring-0 Canonical Rust MIR Profile v1 & v2 Semantics in Pure MLIR
+
+### Summary
+- Implemented `trusted/semantics/mir_v1.mlir` in pure MLIR (`func`, `arith`,
+  `cf`):
+  - Canonical Profile v1 scalar Rust MIR operational semantics across 8-, 16-,
+    32-, and 64-bit signed/unsigned integers (`Add`, `Sub`, `Mul`, `Div`,
+    `Rem`, `UncheckedAdd/Sub/Mul`, `UncheckedDivExact`, `UncheckedShl/Shr`,
+    bitwise, wrapping arithmetic, and signed/unsigned comparisons).
+  - Exact UB/panic fault classification (`FAULT_NONE=0`, `FAULT_PANIC=1`,
+    `FAULT_UB_OVERFLOW=2`, `FAULT_UB_DIV_ZERO=3`, `FAULT_UB_DIV_OVERFLOW=4`,
+    `FAULT_UB_DIV_INEXACT=5`, `FAULT_UB_SHIFT=6`, fail-closed
+    `FAULT_UNSUPPORTED=255`).
+- Implemented `trusted/semantics/mir_v2.mlir` in pure MLIR:
+  - Profile v2 slice/array bounds & overflow-checked byte-offset evaluation
+    (`@if_mir_v2_slice_index`).
+  - Raw-pointer dereference validation (`@if_mir_v2_ptr_check`): non-null,
+    power-of-two alignment, live allocation provenance (UAF), in-bounds range,
+    and Tree Borrows permission enforcement.
+  - Pure Tree Borrows state-machine transition automaton
+    (`@if_mir_v2_tb_transition`: `Reserved`/`Active`/`Frozen`/`Disabled`).
+- Added `tests/test_semantics.ll` (16 Profile v1 & v2 semantic checks) and
+  updated `Makefile` with `mlir-opt --finalize-memref-to-llvm` + `pipefail`
+  lowering rules.
+
+### Verification & Measured Results
+- Command: `make clean && make verify && make test && /usr/bin/time -l build/bin/test_semantics`
+- `mlir-opt` + `mlir-translate` + `opt -passes=verify`: **PASS** on
+  `mir_v1.mlir` and `mir_v2.mlir`.
+- `test_arena`, `test_sha256`, `test_checker`, `test_semantics`: **PASS**.
+- `build/bin/test_semantics`: **`0.00 s`** real (`3,867,067` cycles), Peak RSS
+  **`1.36 MiB`** (`1,425,408` bytes), peak memory footprint **`1.05 MiB`**.
+
+### Next Task
+- **Phase 3:** Implement Ring-1 $O(N)$ MIR bytecode validator
+  (`trusted/ir/mir_validate.ll`), Untrusted Engine $O(|V|+|E|)$ linear-time SSA
+  VCGen (`engine/vcgen/ssa_wp.mlir`), and pure LLVM IR bitvector/interval/
+  provenance solver & proof-certificate synthesizer (`engine/solver/bv_interval.ll`),
+  connected end-to-end into the native `build/bin/ironflare-core` verifier binary.

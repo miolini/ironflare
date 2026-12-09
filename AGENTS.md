@@ -110,7 +110,7 @@ export LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
   --convert-cf-to-llvm \
   --convert-arith-to-llvm \
   --convert-func-to-llvm \
-  --convert-memref-to-llvm \
+  --finalize-memref-to-llvm \
   --reconcile-unrealized-casts \
   | "$LLVM_BIN/mlir-translate" --mlir-to-llvmir \
   | "$LLVM_BIN/opt" -passes=verify -disable-output
