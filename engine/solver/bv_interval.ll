@@ -45,6 +45,9 @@ declare { i64, i64, i32 } @if_vcgen_interval_add(i64, i64, i64, i64, i32)
 declare { i64, i64, i32 } @if_vcgen_interval_sub(i64, i64, i64, i64, i32)
 declare { i64, i64, i32 } @if_vcgen_interval_mul(i64, i64, i64, i64, i32)
 declare { i64, i64, i32 } @if_vcgen_interval_udiv(i64, i64, i64, i64, i32)
+declare { i64, i64, i32 } @if_vcgen_sinterval_add(i64, i64, i64, i64, i32)
+declare { i64, i64, i32 } @if_vcgen_sinterval_sub(i64, i64, i64, i64, i32)
+declare { i64, i64, i32 } @if_vcgen_sinterval_sdiv(i64, i64, i64, i64, i32)
 
 declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg) #0
 
@@ -304,15 +307,19 @@ inst_loop:
   %ip_dst  = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 1
   %ip_lhs  = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 2
   %ip_rhs  = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 3
-  %ip_bits = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 4
-  %ip_imm  = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 6
+  %ip_bits  = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 4
+  %ip_flags = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 5
+  %ip_imm   = getelementptr inbounds %struct.MirInst, ptr %inst_base, i64 %iidx, i32 6
 
-  %op   = load i32, ptr %ip_op, align 4
-  %dst  = load i32, ptr %ip_dst, align 4
-  %lhs  = load i32, ptr %ip_lhs, align 4
-  %rhs  = load i32, ptr %ip_rhs, align 4
-  %bits = load i32, ptr %ip_bits, align 4
-  %imm  = load i64, ptr %ip_imm, align 8
+  %op    = load i32, ptr %ip_op, align 4
+  %dst   = load i32, ptr %ip_dst, align 4
+  %lhs   = load i32, ptr %ip_lhs, align 4
+  %rhs   = load i32, ptr %ip_rhs, align 4
+  %bits  = load i32, ptr %ip_bits, align 4
+  %flags = load i32, ptr %ip_flags, align 4
+  %imm   = load i64, ptr %ip_imm, align 8
+  %sbit  = and i32 %flags, 1
+  %is_signed = icmp ne i32 %sbit, 0
 
   %d64 = zext i32 %dst to i64
   %l64 = zext i32 %lhs to i64
@@ -382,7 +389,15 @@ op_copy:
   br label %inst_cont
 
 op_add_chk:
-  %ac = call { i64, i64, i32 } @if_vcgen_interval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br i1 %is_signed, label %op_add_chk_s, label %op_add_chk_u
+op_add_chk_s:
+  %acs = call { i64, i64, i32 } @if_vcgen_sinterval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_add_chk_m
+op_add_chk_u:
+  %acu = call { i64, i64, i32 } @if_vcgen_interval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_add_chk_m
+op_add_chk_m:
+  %ac = phi { i64, i64, i32 } [ %acs, %op_add_chk_s ], [ %acu, %op_add_chk_u ]
   %ac_lo = extractvalue { i64, i64, i32 } %ac, 0
   %ac_hi = extractvalue { i64, i64, i32 } %ac, 1
   %ac_ov = extractvalue { i64, i64, i32 } %ac, 2
@@ -391,7 +406,15 @@ op_add_chk:
   %ac_ub = and i1 %ac_fail_chk, %ac_is_ov
   br i1 %ac_ub, label %ret_ub, label %op_add_store
 op_add_unchk:
-  %au = call { i64, i64, i32 } @if_vcgen_interval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br i1 %is_signed, label %op_add_unchk_s, label %op_add_unchk_u
+op_add_unchk_s:
+  %aus = call { i64, i64, i32 } @if_vcgen_sinterval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_add_unchk_m
+op_add_unchk_u:
+  %auu = call { i64, i64, i32 } @if_vcgen_interval_add(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_add_unchk_m
+op_add_unchk_m:
+  %au = phi { i64, i64, i32 } [ %aus, %op_add_unchk_s ], [ %auu, %op_add_unchk_u ]
   %au_lo = extractvalue { i64, i64, i32 } %au, 0
   %au_hi = extractvalue { i64, i64, i32 } %au, 1
   %au_ov = extractvalue { i64, i64, i32 } %au, 2
@@ -412,8 +435,8 @@ op_add_wrap_i:
   %aw_hi = extractvalue { i64, i64, i32 } %aw, 1
   br label %op_add_store
 op_add_store:
-  %as_lo = phi i64 [ %ac_lo, %op_add_chk ], [ %au_lo, %op_add_unchk ], [ %awc_v, %op_add_wrap_c ], [ %aw_lo, %op_add_wrap_i ]
-  %as_hi = phi i64 [ %ac_hi, %op_add_chk ], [ %au_hi, %op_add_unchk ], [ %awc_v, %op_add_wrap_c ], [ %aw_hi, %op_add_wrap_i ]
+  %as_lo = phi i64 [ %ac_lo, %op_add_chk_m ], [ %au_lo, %op_add_unchk_m ], [ %awc_v, %op_add_wrap_c ], [ %aw_lo, %op_add_wrap_i ]
+  %as_hi = phi i64 [ %ac_hi, %op_add_chk_m ], [ %au_hi, %op_add_unchk_m ], [ %awc_v, %op_add_wrap_c ], [ %aw_hi, %op_add_wrap_i ]
   store i64 %as_lo, ptr %p_dlo, align 8
   store i64 %as_hi, ptr %p_dhi, align 8
   %as_nz = icmp ugt i64 %as_lo, 0
@@ -484,7 +507,15 @@ op_mul_store:
   br label %inst_cont
 
 op_div:
-  %dr = call { i64, i64, i32 } @if_vcgen_interval_udiv(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br i1 %is_signed, label %op_div_s, label %op_div_u
+op_div_s:
+  %drs = call { i64, i64, i32 } @if_vcgen_sinterval_sdiv(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_div_m
+op_div_u:
+  %dru = call { i64, i64, i32 } @if_vcgen_interval_udiv(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_div_m
+op_div_m:
+  %dr = phi { i64, i64, i32 } [ %drs, %op_div_s ], [ %dru, %op_div_u ]
   %dr_lo = extractvalue { i64, i64, i32 } %dr, 0
   %dr_hi = extractvalue { i64, i64, i32 } %dr, 1
   %dr_dz = extractvalue { i64, i64, i32 } %dr, 2

@@ -38,6 +38,7 @@ CORE_OBJS := \
 	$(OBJ_DIR)/mir_v2.o \
 	$(OBJ_DIR)/mir_validate.o \
 	$(OBJ_DIR)/ssa_wp.o \
+	$(OBJ_DIR)/signed_domain.o \
 	$(OBJ_DIR)/bv_interval.o
 
 .PHONY: all core verify verify-ll verify-mlir audit test bench clean

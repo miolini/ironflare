@@ -341,3 +341,39 @@ Implemented the top 3 high-impact architectural upgrades:
     retired).
   - Peak RSS: **`1.36 MiB`** (`1,425,408` bytes); peak memory footprint:
     **`1.05 MiB`**.
+
+---
+
+## 2026-12-09 — Phase 7: Signed MLIR Domain, Inter-Procedural Call Inlining, Batch Crate Mode & GitHub CI
+
+### Summary
+Implemented the next top 3 architectural upgrades:
+1. **Signed Two's-Complement Interval Domain in Pure MLIR:**
+   - Implemented `engine/vcgen/signed_domain.mlir` (`@if_vcgen_sinterval_add`,
+     `@if_vcgen_sinterval_sub`, `@if_vcgen_sinterval_sdiv`) with exact signed
+     overflow detection and `INT_MIN / -1` division UB detection across `i8`,
+     `i16`, `i32`, `i64`, and `isize`.
+   - Wired signedness flags (`flags & 1`) from `tools/ironflare_mir_extract.py`
+     through `engine/solver/bv_interval.ll` into `signed_domain.mlir`.
+2. **Cycle-Safe Inter-Procedural MIR Call Inlining:**
+   - Added `_inline_local_calls` to `tools/ironflare_mir_extract.py` to
+     mechanically remap locals and inline intra-crate helper calls (preserving
+     `SwitchInt` guards and UB checks) while failing closed (`UNSUPPORTED`) on
+     recursive call cycles or depth overflow.
+3. **Single-Process Batch Crate Verification & GitHub Actions CI:**
+   - Upgraded `engine/solver/ironflare_main.ll` with `--batch <ifmr_0 ... ifmr_k>`
+     to verify all functions of a crate inside one zero-heap native process
+     invocation (`UNIT=<i> STATUS=... STEPS=... NODES=... RECEIPT=...`).
+   - Added `.github/workflows/ci.yml` running `make all` and
+     `benchmarks/bench_scaling.py` on every push and PR.
+
+### Verification & Measured Benchmark Results
+- Command: `make clean && make all && python3 benchmarks/bench_scaling.py`
+- `tools/anneal-audit`: **PASS** (`7 .ll, 5 .mlir` core files verified,
+  monotonic Ring-0 intact).
+- All 8 test suites: **PASS** (`test_arena`, `test_sha256`, `test_checker`,
+  `test_semantics`, `test_simd_vcgen`, `test_pipeline`, `test_cli_parity`
+  **19/19**, `diff_rustc` **10/10** including signed `i32` add and `i8::MIN / -1`).
+- `benchmarks/bench_scaling.py` (`build/bin/ironflare-core`):
+  - `N = 50,000` MIR ops: **`3.44 ms`** median (`14.53M` MIR ops/s), Peak RSS
+    **`3.59 MiB`**.

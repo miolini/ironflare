@@ -69,6 +69,20 @@ CASES = [
         1,
     ),
     (
+        "signed_add_safe",
+        "pub fn target() -> i32 { let a: i32 = -10; let b: i32 = 25; a + b }",
+        "-- ensures: result == 15\n",
+        15,
+        0,
+    ),
+    (
+        "signed_div_min_overflow",
+        "pub fn target() -> i8 { let a: i8 = -128; let b: i8 = -1; a / b }",
+        "",
+        None,  # signed INT_MIN / -1 overflow panic/UB
+        1,
+    ),
+    (
         "wrong_spec_refuted",
         "pub fn target() -> u64 { 7 }",
         "-- ensures: result == 8\n",

@@ -219,11 +219,45 @@ def main() -> int:
         r = run([str(CARGO_ANNEAL), "verify", "--request", str(cfg_dir / "req_sc.json")])
         assert_eq(r.returncode, 1, "non-empty spec_closure refutations MUST fail closed!")
 
-        # 10. `anneal-audit` monotonic TCB & pure-IR boundary audit
+        # 10. Inter-procedural MIR call inlining + fail-closed recursive cycle detection
+        ip_dir = tmp / "interproc"
+        ip_dir.mkdir()
+        (ip_dir / "lib.rs").write_text(
+            "fn helper(x: u64) -> u64 { x + 10 }\n"
+            "pub fn caller() -> u64 { let v = helper(32); v }\n"
+            "pub fn rec_bad(n: u64) -> u64 { rec_bad(n) }\n",
+            encoding="utf-8",
+        )
+        (ip_dir / "Spec.lean").write_text("-- ensures: result == 42\n", encoding="utf-8")
+        req_ip = {
+            "schema_version": 1,
+            "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "ip", "source_files": ["lib.rs"]},
+            "scope": {"kind": "selected_unit", "roots": ["caller"]},
+            "proof": {"source_root": ".", "sources": [{"module": "Spec", "path": "Spec.lean", "role": "specification"}]},
+        }
+        (ip_dir / "req_ip.json").write_text(json.dumps(req_ip), encoding="utf-8")
+        r = run([str(CARGO_ANNEAL), "verify", "--request", str(ip_dir / "req_ip.json")])
+        assert_eq(r.returncode, 0, f"inter-procedural caller() should verify == 42: {r.stdout}\n{r.stderr}")
+
+        req_rec = dict(req_ip)
+        req_rec["scope"] = {"kind": "selected_unit", "roots": ["rec_bad"]}
+        (ip_dir / "req_rec.json").write_text(json.dumps(req_rec), encoding="utf-8")
+        r = run([str(CARGO_ANNEAL), "verify", "--request", str(ip_dir / "req_rec.json")])
+        assert_eq(r.returncode, 2, f"recursive call cycle MUST fail closed (UNSUPPORTED=2): {r.stdout}")
+
+        # 11. Single-process `--batch` mode on `ironflare-core` across multiple IFMR units
+        core_bin = REPO_ROOT / "build" / "bin" / "ironflare-core"
+        ifmr_files = sorted(art_cfg.glob("*.ifmr"))
+        assert len(ifmr_files) >= 2, "expected >= 2 .ifmr artifacts for batch test"
+        rb = run([str(core_bin), "--batch", *(str(p) for p in ifmr_files)])
+        assert_eq(rb.returncode, 0, f"ironflare-core --batch failed: {rb.stdout}\n{rb.stderr}")
+        assert "UNIT=0 STATUS=0" in rb.stdout and "UNIT=1 STATUS=0" in rb.stdout, f"unexpected batch output: {rb.stdout}"
+
+        # 12. `anneal-audit` monotonic TCB & pure-IR boundary audit
         r = run([str(ANNEAL_AUDIT)])
         assert_eq(r.returncode, 0, f"anneal-audit failed: {r.stdout}\n{r.stderr}")
 
-    print("[test] PASS: test_cli_parity (all 16 drop-in google/anneal, CFG, replay & spec-closure checks passed)")
+    print("[test] PASS: test_cli_parity (all 19 drop-in google/anneal, CFG, inter-proc, batch, replay & spec-closure checks passed)")
     return 0
 
 

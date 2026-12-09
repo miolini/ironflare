@@ -78,8 +78,10 @@ class CapturedFunction:
     num_locals: int = 1
     param_names: Dict[str, int] = field(default_factory=dict)
     local_bits: Dict[int, int] = field(default_factory=lambda: {0: 64})
+    local_signed: Dict[int, bool] = field(default_factory=dict)
     insts: List[MirInst] = field(default_factory=list)
     preconds: List[MirPrecond] = field(default_factory=list)
+    local_calls: List[Tuple[int, str, int, List[int]]] = field(default_factory=list)  # (inst_pos, callee, dst, arg_locals)
     spec_kind: int = 0
     spec_lo: int = 0
     spec_hi: int = 0
@@ -87,20 +89,33 @@ class CapturedFunction:
     has_unsafe: bool = False
 
 
-def type_to_bits(ty: str) -> Tuple[int, int]:
-    """Return (bitwidth, required_profile) for a Rust MIR type string."""
+def type_to_info(ty: str) -> Tuple[int, int, bool]:
+    """Return (bitwidth, required_profile, is_signed) for a Rust MIR type string."""
     t = ty.strip()
     if t.startswith("(") and "," in t:
         t = t[1:].split(",", 1)[0].strip()
     if any(tok in t for tok in ("&[", "&mut [", "*const", "*mut", "[u", "[i")):
-        return 64, 2
-    if t in ("u8", "i8", "bool"):
-        return 8, 1
-    if t in ("u16", "i16"):
-        return 16, 1
-    if t in ("u32", "i32"):
-        return 32, 1
-    return 64, 1
+        return 64, 2, False
+    if t == "i8":
+        return 8, 1, True
+    if t in ("u8", "bool"):
+        return 8, 1, False
+    if t == "i16":
+        return 16, 1, True
+    if t == "u16":
+        return 16, 1, False
+    if t == "i32":
+        return 32, 1, True
+    if t == "u32":
+        return 32, 1, False
+    if t in ("i64", "isize"):
+        return 64, 1, True
+    return 64, 1, False
+
+
+def type_to_bits(ty: str) -> Tuple[int, int]:
+    b, p, _ = type_to_info(ty)
+    return b, p
 
 
 def parse_const_int(expr: str) -> Optional[int]:
@@ -170,8 +185,9 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
         body = mir_text[body_start:body_end]
 
         cf = CapturedFunction(name=raw_name)
-        ret_bits, ret_prof = type_to_bits(ret_ty)
+        ret_bits, ret_prof, ret_sig = type_to_info(ret_ty)
         cf.local_bits[0] = ret_bits
+        cf.local_signed[0] = ret_sig
         cf.profile = max(cf.profile, ret_prof)
 
         # Parse parameters (_1, _2, ...)
@@ -181,8 +197,9 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                 pm = re.match(r"\s*_(\d+)\s*:\s*(.+)", p.strip())
                 if pm:
                     lid = int(pm.group(1))
-                    bits, prof = type_to_bits(pm.group(2))
+                    bits, prof, sig = type_to_info(pm.group(2))
                     cf.local_bits[lid] = bits
+                    cf.local_signed[lid] = sig
                     cf.profile = max(cf.profile, prof)
                     max_local = max(max_local, lid)
 
@@ -192,8 +209,9 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
 
         for lm in re.finditer(r"let\s+(?:mut\s+)?_(\d+)\s*:\s*([^;]+);", body):
             lid = int(lm.group(1))
-            bits, prof = type_to_bits(lm.group(2))
+            bits, prof, sig = type_to_info(lm.group(2))
             cf.local_bits[lid] = bits
+            cf.local_signed[lid] = sig
             cf.profile = max(cf.profile, prof)
             max_local = max(max_local, lid)
 
@@ -323,6 +341,12 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                     cf.insts.append(MirInst(MIR_SLICE_INDEX, dst=dst, lhs=a1, rhs=a0, bits=64, imm=8))
                     continue
 
+                # Record local crate function call for cycle-safe inter-procedural inlining
+                if "::" not in callee or callee.startswith("crate::"):
+                    arg_locs = [resolve_arg(a) for a in args_raw]
+                    cf.local_calls.append((len(cf.insts), callee.split("::")[-1], dst, arg_locs))
+                    continue
+
             # Assignment: `_dst = ...;`
             asgn = re.match(r"_(\d+)\s*=\s*(.+);", s)
             if not asgn:
@@ -405,7 +429,8 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                     "Shr": MIR_UNCHECKED_SHR,
                 }
                 if bop in op_map:
-                    cf.insts.append(MirInst(op_map[bop], dst=dst, lhs=la, rhs=lb, bits=bits))
+                    sflag = 1 if (cf.local_signed.get(dst, False) or cf.local_signed.get(la, False)) else 0
+                    cf.insts.append(MirInst(op_map[bop], dst=dst, lhs=la, rhs=lb, bits=bits, flags=sflag))
                 continue
 
             # Simple constant assignment: `_dst = const 0_u64`
@@ -425,7 +450,65 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
         cf.num_locals = max(max_local + 1, const_temp_idx, 1)
         funcs[raw_name] = cf
 
+    _inline_local_calls(funcs)
     return funcs
+
+
+def _inline_local_calls(funcs: Dict[str, CapturedFunction], max_depth: int = 8) -> None:
+    """Cycle-safe inter-procedural MIR call inlining within the same crate."""
+    def resolve_fn(name: str, stack: set[str], depth: int) -> None:
+        cf = funcs.get(name)
+        if cf is None or not cf.local_calls:
+            return
+        if depth > max_depth:
+            cf.unsupported_reason = "call depth exceeded maximum bound"
+            return
+        new_insts: List[MirInst] = []
+        call_map: Dict[int, List[Tuple[str, int, List[int]]]] = {}
+        for pos, cname, dst, args in cf.local_calls:
+            call_map.setdefault(pos, []).append((cname, dst, args))
+
+        for idx, inst in enumerate(cf.insts):
+            if idx in call_map:
+                for cname, dst, args in call_map[idx]:
+                    if cname in stack or cname == name:
+                        cf.unsupported_reason = f"recursive call cycle `{cname}` is unsupported"
+                        return
+                    callee = funcs.get(cname)
+                    if callee is None:
+                        continue
+                    resolve_fn(cname, stack | {name}, depth + 1)
+                    if callee.unsupported_reason:
+                        cf.unsupported_reason = callee.unsupported_reason
+                        return
+                    cf.profile = max(cf.profile, callee.profile)
+                    off = cf.num_locals
+                    cf.num_locals += callee.num_locals
+                    # Copy caller args -> callee parameter locals (_1.._k)
+                    for ai, al in enumerate(args, start=1):
+                        abits = callee.local_bits.get(ai, 64)
+                        new_insts.append(MirInst(MIR_COPY, dst=off + ai, lhs=al, bits=abits))
+                    # Splice remapped callee instructions (excluding MIR_RET)
+                    for ci in callee.insts:
+                        if ci.op == MIR_RET:
+                            continue
+                        new_insts.append(MirInst(
+                            op=ci.op,
+                            dst=off + ci.dst,
+                            lhs=off + ci.lhs,
+                            rhs=off + ci.rhs,
+                            bits=ci.bits,
+                            flags=ci.flags,
+                            imm=ci.imm,
+                        ))
+                    # Copy callee return (_0) -> caller dst
+                    new_insts.append(MirInst(MIR_COPY, dst=dst, lhs=off, bits=callee.local_bits.get(0, 64)))
+            new_insts.append(inst)
+        cf.insts = new_insts
+        cf.local_calls = []
+
+    for fname in list(funcs.keys()):
+        resolve_fn(fname, set(), 0)
 
 
 def apply_specs_from_text(cf: CapturedFunction, spec_texts: List[str], rust_source: str) -> None:
