@@ -1,0 +1,20 @@
+# Build artifacts
+build/
+*.o
+*.bc
+*.s
+*.out
+*.dylib
+*.so
+*.a
+
+# Compiled test/benchmark binaries
+tests/bin/
+benchmarks/bin/
+
+# OS & editor files
+.DS_Store
+*.swp
+*~
+__pycache__/
+*.pyc
