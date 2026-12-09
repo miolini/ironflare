@@ -543,6 +543,27 @@ op_div_ok:
   br label %inst_cont
 
 op_rem:
+  br i1 %is_signed, label %op_rem_s, label %op_rem_u
+op_rem_s:
+  %rem_sd = call { i64, i64, i32 } @if_vcgen_sinterval_sdiv(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  %rem_sf = extractvalue { i64, i64, i32 } %rem_sd, 2
+  %rem_sb = icmp ne i32 %rem_sf, 0
+  br i1 %rem_sb, label %ret_ub, label %op_rem_s_ok
+op_rem_s_ok:
+  %rs_lc = icmp eq i64 %llo, %lhi
+  %rs_rc = icmp eq i64 %rlo, %rhi
+  %rs_bc = and i1 %rs_lc, %rs_rc
+  br i1 %rs_bc, label %op_rem_s_const, label %op_rem_s_wide
+op_rem_s_const:
+  %rs_v = srem i64 %llo, %rlo
+  store i64 %rs_v, ptr %p_dlo, align 8
+  store i64 %rs_v, ptr %p_dhi, align 8
+  br label %inst_cont
+op_rem_s_wide:
+  store i64 -9223372036854775808, ptr %p_dlo, align 8
+  store i64 9223372036854775807, ptr %p_dhi, align 8
+  br label %inst_cont
+op_rem_u:
   %rnz_b = load i8, ptr %p_rnz, align 1
   %r_ok1 = icmp ne i8 %rnz_b, 0
   %r_ok2 = icmp ugt i64 %rlo, 0
@@ -625,6 +646,28 @@ op_shr_ok:
   %t_sr_b = call i32 @intern_const64(i64 %bits64_r)
   %t_sr   = call i32 @if_term_intern(i8 33, i8 1, i16 0, i32 %t_sr_a, i32 %t_sr_b)
   %st_sr  = call i32 @emit_step(i32 13, i32 %t_sr, i32 0, i32 0, i32 0, i32 0)
+  br i1 %is_signed, label %op_shr_s, label %op_shr_u
+op_shr_s:
+  %ashr_a = ashr i64 %llo, %rlo
+  %ashr_b = ashr i64 %llo, %rhi
+  %ashr_c = ashr i64 %lhi, %rlo
+  %ashr_d = ashr i64 %lhi, %rhi
+  %smn1   = icmp slt i64 %ashr_a, %ashr_b
+  %slo1   = select i1 %smn1, i64 %ashr_a, i64 %ashr_b
+  %smn2   = icmp slt i64 %ashr_c, %ashr_d
+  %slo2   = select i1 %smn2, i64 %ashr_c, i64 %ashr_d
+  %smn3   = icmp slt i64 %slo1, %slo2
+  %sshr_lo = select i1 %smn3, i64 %slo1, i64 %slo2
+  %smx1   = icmp sgt i64 %ashr_a, %ashr_b
+  %shi1   = select i1 %smx1, i64 %ashr_a, i64 %ashr_b
+  %smx2   = icmp sgt i64 %ashr_c, %ashr_d
+  %shi2   = select i1 %smx2, i64 %ashr_c, i64 %ashr_d
+  %smx3   = icmp sgt i64 %shi1, %shi2
+  %sshr_hi = select i1 %smx3, i64 %shi1, i64 %shi2
+  store i64 %sshr_lo, ptr %p_dlo, align 8
+  store i64 %sshr_hi, ptr %p_dhi, align 8
+  br label %inst_cont
+op_shr_u:
   %shr_lo = lshr i64 %llo, %rhi
   %shr_hi = lshr i64 %lhi, %rlo
   store i64 %shr_lo, ptr %p_dlo, align 8

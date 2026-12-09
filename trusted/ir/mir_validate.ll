@@ -47,23 +47,31 @@ check_profile:
 check_counts:
   %p_nloc  = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 3
   %p_ninst = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 4
+  %p_ovchk = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 5
+  %p_skind = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 6
   %p_npre  = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 7
   %nloc    = load i32, ptr %p_nloc, align 4
   %ninst   = load i32, ptr %p_ninst, align 4
+  %ovchk   = load i32, ptr %p_ovchk, align 4
+  %skind   = load i32, ptr %p_skind, align 4
   %npre    = load i32, ptr %p_npre, align 4
 
   %loc_lo  = icmp sge i32 %nloc, 1
   %loc_hi  = icmp sle i32 %nloc, 4096
   %ins_lo  = icmp sge i32 %ninst, 0
   %ins_hi  = icmp sle i32 %ninst, 65536
+  %ov_ok   = icmp ule i32 %ovchk, 1
+  %sk_ok   = icmp ule i32 %skind, 3
   %pre_lo  = icmp sge i32 %npre, 0
   %pre_hi  = icmp sle i32 %npre, 64
 
   %c1 = and i1 %loc_lo, %loc_hi
   %c2 = and i1 %ins_lo, %ins_hi
   %c3 = and i1 %pre_lo, %pre_hi
+  %c4 = and i1 %ov_ok, %sk_ok
   %c12 = and i1 %c1, %c2
-  %c_ok = and i1 %c12, %c3
+  %c34 = and i1 %c3, %c4
+  %c_ok = and i1 %c12, %c34
   br i1 %c_ok, label %check_total_size, label %err_bounds
 
 check_total_size:

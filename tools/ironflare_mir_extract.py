@@ -395,9 +395,12 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                 if bop in ("Eq", "Ne", "Lt"):
                     la_raw = parse_local_id(a_str)
                     lb_raw = parse_local_id(b_str)
+                    ca_raw = parse_const_int(a_str)
                     cb_raw = parse_const_int(b_str)
                     if la_raw is not None:
                         cmp_defs[dst] = (bop, la_raw, lb_raw, cb_raw)
+                    elif lb_raw is not None and bop in ("Eq", "Ne") and ca_raw is not None:
+                        cmp_defs[dst] = (bop, lb_raw, None, ca_raw)
                     continue
 
                 def resolve_op(op_s: str) -> int:
@@ -537,19 +540,19 @@ def apply_specs_from_text(cf: CapturedFunction, spec_texts: List[str], rust_sour
         if va in cf.param_names and vb in cf.param_names:
             cf.preconds.append(MirPrecond(PRE_LT_LOCAL, local_a=cf.param_names[va], local_b=cf.param_names[vb]))
 
-    # 2. Postcondition: `result == K` / `result = K` / `ret == K` / `ensures: result == K`
-    post_eq = re.search(r"(?:result|ret|_0)\s*={1,2}\s*(\d+)", combined)
+    # 2. Postcondition: `result == K` / `result = -5` / `ret == K` / `ensures: result == K`
+    post_eq = re.search(r"(?:result|ret|_0)\s*={1,2}\s*(-?\d+)", combined)
     if post_eq:
         cf.spec_kind = 1
-        cf.spec_lo = int(post_eq.group(1))
+        cf.spec_lo = int(post_eq.group(1)) & 0xFFFFFFFFFFFFFFFF
         cf.spec_hi = cf.spec_lo
         return
 
-    post_rng = re.search(r"(\d+)\s*<=\s*(?:result|ret|_0)\s*<=\s*(\d+)", combined)
+    post_rng = re.search(r"(-?\d+)\s*<=\s*(?:result|ret|_0)\s*<=\s*(-?\d+)", combined)
     if post_rng:
         cf.spec_kind = 2
-        cf.spec_lo = int(post_rng.group(1))
-        cf.spec_hi = int(post_rng.group(2))
+        cf.spec_lo = int(post_rng.group(1)) & 0xFFFFFFFFFFFFFFFF
+        cf.spec_hi = int(post_rng.group(2)) & 0xFFFFFFFFFFFFFFFF
 
 
 def encode_ifmr(cf: CapturedFunction, overflow_checks: bool = True, profile_override: Optional[int] = None) -> bytes:

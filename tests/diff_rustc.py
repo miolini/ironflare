@@ -90,6 +90,27 @@ CASES = [
         1,
     ),
     (
+        "signed_rem_min_overflow",
+        "pub fn target() -> i8 { let a: i8 = -128; let b: i8 = -1; a % b }",
+        "",
+        None,  # signed INT_MIN % -1 overflow panic/UB
+        1,
+    ),
+    (
+        "signed_ashr_neg",
+        "pub fn target() -> i32 { let a: i32 = -16; a >> 2 }",
+        "-- ensures: result == -4\n",
+        -4,
+        0,
+    ),
+    (
+        "reversed_zero_guard",
+        "pub fn target(a: u64, b: u64) -> u64 { if 0 == b { 0 } else { a / b } }",
+        "",
+        None,  # takes parameters; verified UB-free by IronFlare
+        0,
+    ),
+    (
         "wrong_spec_refuted",
         "pub fn target() -> u64 { 7 }",
         "-- ensures: result == 8\n",

@@ -127,8 +127,13 @@ module {
     %b_ge0 = arith.cmpi sge, %b_hi, %z64 : i64
     %has_zero = arith.andi %b_le0, %b_ge0 : i1
 
-    // 2. Check if INT_MIN in [a_lo, a_hi] AND -1 in [b_lo, b_hi]
-    %has_min = arith.cmpi eq, %a_lo, %min_s : i64
+    // 2. Check if INT_MIN (width-specific or i64::MIN) in [a_lo, a_hi] AND -1 in [b_lo, b_hi]
+    %min64 = arith.constant -9223372036854775808 : i64
+    %a_le_min = arith.cmpi sle, %a_lo, %min_s : i64
+    %a_ge_min = arith.cmpi sge, %a_hi, %min_s : i64
+    %in_min_s = arith.andi %a_le_min, %a_ge_min : i1
+    %is_min64 = arith.cmpi eq, %a_lo, %min64 : i64
+    %has_min  = arith.ori %in_min_s, %is_min64 : i1
     %b_lem1  = arith.cmpi sle, %b_lo, %neg1 : i64
     %b_gem1  = arith.cmpi sge, %b_hi, %neg1 : i64
     %has_m1  = arith.andi %b_lem1, %b_gem1 : i1

@@ -441,3 +441,28 @@ Implemented the next top 3 architectural upgrades:
 - `test_cli_parity.py`: **PASS** (**23/23** checks including all new security
   & soundness regressions).
 - `diff_rustc.py`: **PASS** (**11/11** checks including `signed_sub_underflow`).
+
+---
+
+## 2026-12-09 — Phase 7.3: Second-Pass Deep Bug Hunt (6 Edge-Case & Soundness Fixes)
+
+### Bugs Found & Resolved (6 Total)
+1. **SIGFPE / `i64::MIN / -1` Guard (`engine/vcgen/signed_domain.mlir`):**
+   Tightened `INT_MIN` check from `a_lo == min_s` to `(a_lo <=s min_s && a_hi >=s min_s) || (a_lo == i64::MIN)` so unconstrained or wide intervals can never trigger hardware `divsi` UB/SIGFPE.
+2. **Signed Remainder `INT_MIN % -1` UB (`engine/solver/bv_interval.ll`):**
+   Dispatched signed `op_rem` through `@if_vcgen_sinterval_sdiv` fault checks so `i8::MIN % -1` is soundly rejected instead of passing as unsigned non-zero.
+3. **Signed Right Shift (`ashr` vs `lshr`) (`engine/solver/bv_interval.ll`):**
+   Switched signed `op_shr` to exact 4-corner `ashr` arithmetic right shift (so `-16i32 >> 2 == -4` instead of logical zero-fill).
+4. **Ring-1 Header Validation (`trusted/ir/mir_validate.ll`):**
+   Enforced `overflow_checks <= 1` and `spec_kind <= 3` in Ring-1 validation (fail-closed before engine dispatch).
+5. **Negative Spec Constant Parsing (`tools/ironflare_mir_extract.py`):**
+   Extended `apply_specs_from_text` to parse negative integer postconditions (`-?\d+`) in two's-complement 64-bit encoding.
+6. **Symmetric `SwitchInt` Zero Guards (`tools/ironflare_mir_extract.py`):**
+   Handled reversed operand comparisons (`0 == b`, `0 != b`) symmetrically in `SwitchInt` branch refinement, and synced `README.md` test counts.
+
+### Verification
+- Command: `make clean && make all`
+- `tools/anneal-audit`: **PASS** (`7 .ll, 5 .mlir`).
+- `test_cli_parity.py`: **23/23 PASS**.
+- `diff_rustc.py`: **14/14 PASS** (added `signed_rem_min_overflow`,
+  `signed_ashr_neg`, and `reversed_zero_guard`).
