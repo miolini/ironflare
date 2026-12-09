@@ -164,3 +164,50 @@ benchmarks against `google/anneal`.
   VCGen (`engine/vcgen/ssa_wp.mlir`), and pure LLVM IR bitvector/interval/
   provenance solver & proof-certificate synthesizer (`engine/solver/bv_interval.ll`),
   connected end-to-end into the native `build/bin/ironflare-core` verifier binary.
+
+---
+
+## 2026-12-09 — Phase 3: Ring-1 Validator, MLIR SSA VCGen, LLVM IR Solver & Native `ironflare-core`
+
+### Summary
+- Implemented `trusted/ir/mir_validate.ll` (Ring-1, pure LLVM IR):
+  - $O(N)$ single-pass fail-closed validator for the compact `IFMR` v1 binary
+    format (header magic, schema version, Profile v1/v2 gating, local/inst/
+    precondition bounds, opcode allowlist, bitwidth validation).
+- Implemented `engine/vcgen/ssa_wp.mlir` (Untrusted Engine, pure MLIR):
+  - Branchless $O(1)$-per-op unsigned interval transfer functions (`add`,
+    `sub`, `mul`, `udiv`) using MLIR `arith.addui_extended` /
+    `arith.mului_extended` lowered to hardware instructions.
+- Implemented `engine/solver/bv_interval.ll` (Untrusted Engine, pure LLVM IR):
+  - Zero-allocation $O(N)$ verification engine combining Ring-1 validation,
+    MLIR interval VCGen, Ring-0 MLIR Profile v1/v2 semantics, and Ring-0
+    proof-certificate synthesis certified by `@if_check_proof` + `@if_sha256`.
+- Implemented `engine/solver/ironflare_main.ll` (pure LLVM IR):
+  - Native zero-heap CLI binary `build/bin/ironflare-core <ifmr>` outputting
+    `STATUS=<0..4> STEPS=<n> NODES=<n> RECEIPT=<64-hex-sha256>`.
+- Added `tests/test_pipeline.ll` covering 8 end-to-end scenarios (`zero()`,
+  buggy `zero()`, `unchecked_div_exact` safe & div-by-zero UB, Profile v2
+  bounds-checked & unchecked slice indexing, fail-closed Profile v1/v2 gating,
+  and a 10,000-op MIR arithmetic chain).
+
+### Verification & Measured Benchmark Results
+- Command: `make verify && make core && make test && make bench`
+- IR verification: **PASS** on all 11 `.ll` files and 3 `.mlir` files.
+- All 5 native test suites (`test_arena`, `test_sha256`, `test_checker`,
+  `test_semantics`, `test_pipeline`): **PASS**.
+- `/usr/bin/time -l build/bin/test_pipeline` (7 MIR proofs/refutations +
+  10,000-op MIR chain + Ring-0 certification):
+  - Wall-clock: **`0.00 s`** real (`4,794,548` cycles elapsed, `12,237,239`
+    instructions retired).
+  - Peak RSS: **`2.36 MiB`** (`2,473,984` bytes); peak memory footprint:
+    **`2.02 MiB`** (`2,113,800` bytes).
+
+### Next Task
+- **Phase 4:** Implement full drop-in `google/anneal` CLI compatibility layer
+  (`tools/cargo-anneal`, `tools/ironflare_mir_extract.py`, `tools/anneal-audit`)
+  supporting `verify` (`--request`, `--manifest-path`, `--proof-dir`,
+  `--select`, `--receipt-out`, `--format json|human`, `--artifacts`,
+  `--overwrite-artifacts`, `--overflow-checks`, `--exclude-trait`, fail-closed
+  Cargo config checks, Receipt Schema v3 JSON), `init`, `inspect`, `shard-plan`,
+  and `skill`, backed directly by `rustc --emit=mir` and our native
+  `build/bin/ironflare-core` pure LLVM IR / MLIR verifier!

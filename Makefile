@@ -29,9 +29,21 @@ ENGINE_LL := $(wildcard engine/solver/*.ll)
 ALL_LL    := $(KERNEL_LL) $(IR_LL) $(ENGINE_LL) $(wildcard tests/*.ll)
 ALL_MLIR  := $(wildcard trusted/semantics/*.mlir trusted/ir/*.mlir engine/vcgen/*.mlir engine/passes/*.mlir)
 
-.PHONY: all verify verify-ll verify-mlir test bench clean
+CORE_OBJS := \
+	$(OBJ_DIR)/arena.o \
+	$(OBJ_DIR)/sha256.o \
+	$(OBJ_DIR)/checker.o \
+	$(OBJ_DIR)/mir_v1.o \
+	$(OBJ_DIR)/mir_v2.o \
+	$(OBJ_DIR)/mir_validate.o \
+	$(OBJ_DIR)/ssa_wp.o \
+	$(OBJ_DIR)/bv_interval.o
 
-all: verify test
+.PHONY: all core verify verify-ll verify-mlir test bench clean
+
+all: verify core test
+
+core: $(BIN_DIR)/ironflare-core
 
 $(BUILD_DIR) $(BIN_DIR) $(OBJ_DIR) $(GEN_DIR):
 	@mkdir -p $@
@@ -39,7 +51,7 @@ $(BUILD_DIR) $(BIN_DIR) $(OBJ_DIR) $(GEN_DIR):
 verify: verify-ll verify-mlir
 
 verify-ll:
-	@for f in $(ALL_LL); do \
+	@set -e; for f in $(ALL_LL); do \
 		echo "[verify-ll] $$f"; \
 		"$(LLVM_AS)" "$$f" -o /dev/null && \
 		"$(OPT)" -passes=verify -disable-output "$$f"; \
@@ -55,7 +67,20 @@ $(OBJ_DIR)/%.o: trusted/kernel/%.ll | $(OBJ_DIR)
 	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
 	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
 
+$(OBJ_DIR)/%.o: trusted/ir/%.ll | $(OBJ_DIR)
+	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
+
+$(OBJ_DIR)/%.o: engine/solver/%.ll | $(OBJ_DIR)
+	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
+
 $(OBJ_DIR)/%.o: trusted/semantics/%.mlir | $(OBJ_DIR) $(GEN_DIR)
+	bash -o pipefail -c '"$(MLIR_OPT)" "$<" $(MLIR_LOWER_FLAGS) | "$(MLIR_TRANSLATE)" --mlir-to-llvmir -o "$(GEN_DIR)/$*.ll"'
+	"$(OPT)" -O3 $(GEN_DIR)/$*.ll -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
+
+$(OBJ_DIR)/%.o: engine/vcgen/%.mlir | $(OBJ_DIR) $(GEN_DIR)
 	bash -o pipefail -c '"$(MLIR_OPT)" "$<" $(MLIR_LOWER_FLAGS) | "$(MLIR_TRANSLATE)" --mlir-to-llvmir -o "$(GEN_DIR)/$*.ll"'
 	"$(OPT)" -O3 $(GEN_DIR)/$*.ll -o $(OBJ_DIR)/$*.bc
 	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
@@ -63,6 +88,9 @@ $(OBJ_DIR)/%.o: trusted/semantics/%.mlir | $(OBJ_DIR) $(GEN_DIR)
 $(OBJ_DIR)/%.o: tests/%.ll | $(OBJ_DIR)
 	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
 	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
+
+$(BIN_DIR)/ironflare-core: $(CORE_OBJS) $(OBJ_DIR)/ironflare_main.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
 
 $(BIN_DIR)/test_arena: $(OBJ_DIR)/arena.o $(OBJ_DIR)/test_arena.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
@@ -76,7 +104,10 @@ $(BIN_DIR)/test_checker: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/check
 $(BIN_DIR)/test_semantics: $(OBJ_DIR)/mir_v1.o $(OBJ_DIR)/mir_v2.o $(OBJ_DIR)/test_semantics.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
-test: $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics
+$(BIN_DIR)/test_pipeline: $(CORE_OBJS) $(OBJ_DIR)/test_pipeline.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
+test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics $(BIN_DIR)/test_pipeline
 	@echo "[test] Running Ring-0 arena unit & stress test..."
 	@$(BIN_DIR)/test_arena
 	@echo "[test] PASS: test_arena"
@@ -89,12 +120,17 @@ test: $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN
 	@echo "[test] Running Ring-0 MLIR Profile v1 & v2 semantics test..."
 	@$(BIN_DIR)/test_semantics
 	@echo "[test] PASS: test_semantics"
+	@echo "[test] Running End-to-End Pipeline & 10k-op MIR verification test..."
+	@$(BIN_DIR)/test_pipeline
+	@echo "[test] PASS: test_pipeline"
 
-bench: $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker
+bench: $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
 	@echo "[bench] Ring-0 arena (65,536 inserts + 65,536 lookups + overflow):"
 	@/usr/bin/time -l $(BIN_DIR)/test_arena
 	@echo "[bench] Ring-0 checker (8 soundness checks + 10,000-step O(P) proof + SHA-256 receipt):"
 	@/usr/bin/time -l $(BIN_DIR)/test_checker
+	@echo "[bench] End-to-End Pipeline (7 MIR proofs/refutations + 10,000-op MIR chain + Ring-0 certification):"
+	@/usr/bin/time -l $(BIN_DIR)/test_pipeline
 
 clean:
 	rm -rf $(BUILD_DIR)
