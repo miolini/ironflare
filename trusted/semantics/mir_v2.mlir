@@ -134,11 +134,13 @@ module {
     //   Any write -> Disabled
     //   Active + read -> Frozen
     //   otherwise stay in %cur
-    %f_act_rd = arith.andi %is_act, %is_act : i1
-    %f_s0 = arith.select %f_act_rd, %c2, %cur : i32
+    %f_s0 = arith.select %is_act, %c2, %cur : i32
     %foreign_next = arith.select %write_b, %c3, %f_s0 : i32
 
-    %next = arith.select %child_b, %child_next, %foreign_next : i32
+    %cand = arith.select %child_b, %child_next, %foreign_next : i32
+    // Fail-closed: any out-of-range state (> 3) transitions to Disabled (3)
+    %bad_state = arith.cmpi ugt, %cur, %c3 : i32
+    %next = arith.select %bad_state, %c3, %cand : i32
     return %next : i32
   }
 }

@@ -401,3 +401,43 @@ Implemented the next top 3 architectural upgrades:
 - 10-function crate `--batch`: **`2.99 ms`** | **`2.06 MiB` Peak RSS**
 - 50,000 MIR ops: **`3.77 ms`** | **`3.59 MiB` Peak RSS**
 - 1,000,000 SIMD `<4 x i64>` intervals: **`3.28 ms`** | **`1.34 MiB` Peak RSS**
+
+---
+
+## 2026-12-09 — Phase 7.2: Security, Soundness, Portability & Documentation Bug Hunt
+
+### Bugs Found & Resolved (9 Total)
+1. **Linux Portability (`engine/solver/ironflare_main.ll`):** Replaced macOS-only
+   `open(..., 1537, 420)` flags (`O_WRONLY|O_CREAT|O_TRUNC` differs on Linux)
+   with portable ISO C `fopen(..., "wb")` / `fwrite` / `fclose`.
+2. **Buffer Overread on Empty `argv[1]` (`engine/solver/ironflare_main.ll`):**
+   Guarded loading `argv[1][1]` behind `argv[1][0] == '-'` to eliminate
+   1-byte past-end read when `argv[1]` is `""`.
+3. **Signed Subtraction Soundness (`engine/solver/bv_interval.ll`):**
+   Dispatched `op_sub_chk` and `op_sub_unchk` to MLIR `@if_vcgen_sinterval_sub`
+   when `flags & 1` (signed), catching `i8::MIN - 1` signed underflow.
+4. **Tree Borrows Fail-Closed State (`trusted/semantics/mir_v2.mlir`):**
+   Removed redundant `andi` and forced out-of-range states (`> 3`) to fail
+   closed to `Disabled (3)`.
+5. **Ring-0 `RULE_PTR_SAFE` Allocation Binding (`trusted/kernel/checker.ll`):**
+   Enforced `prem0.rhs == concl.rhs` (`len == alloc`) so a bounds proof for a
+   smaller allocation can never certify a larger allocation.
+6. **Certificate Trailing-Byte Malleability (`trusted/kernel/replay_main.ll`):**
+   Tightened certificate size check from `tot >= need` to exact `tot == need`.
+7. **Path Traversal Guard (`tools/cargo-anneal`):** Enforced
+   `is_relative_to(source_root)` / `is_relative_to(proof_root)` on all
+   `source_files`, `proof.sources`, and `proof.spec_closure` paths (fail-closed
+   exit `2`).
+8. **Unresolved External / FFI Call Fail-Open (`tools/ironflare_mir_extract.py`):**
+   Changed `_inline_local_calls` to fail closed (`UNSUPPORTED`) when calling
+   unresolved `extern "C"` / external functions instead of skipping them.
+9. **Documentation Drift (`README.md`, `AGENTS.md`):** Updated `README.md`
+   repository layout and completed Phases 6–7 roadmap, and added
+   `--convert-vector-to-llvm` to `AGENTS.md` §4 MLIR verification command.
+
+### Verification
+- Command: `make clean && make all`
+- `tools/anneal-audit`: **PASS** (`7 .ll, 5 .mlir`).
+- `test_cli_parity.py`: **PASS** (**23/23** checks including all new security
+  & soundness regressions).
+- `diff_rustc.py`: **PASS** (**11/11** checks including `signed_sub_underflow`).

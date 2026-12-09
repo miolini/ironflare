@@ -93,7 +93,7 @@ chk_sz:
   %o_a  = add nuw i64 24, %t_sz
   %o_s  = add nuw i64 %o_a, %a_sz
   %need = add nuw i64 %o_s, %s_sz
-  %fit  = icmp uge i64 %tot, %need
+  %fit  = icmp eq i64 %tot, %need
   br i1 %fit, label %intern_init, label %fail_hdr
 
 intern_init:

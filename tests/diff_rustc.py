@@ -76,6 +76,13 @@ CASES = [
         0,
     ),
     (
+        "signed_sub_underflow",
+        "pub fn target() -> i8 { let a: i8 = -128; let b: i8 = 1; a - b }",
+        "",
+        None,  # signed i8::MIN - 1 underflow panic/UB
+        1,
+    ),
+    (
         "signed_div_min_overflow",
         "pub fn target() -> i8 { let a: i8 = -128; let b: i8 = -1; a / b }",
         "",

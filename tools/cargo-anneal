@@ -245,10 +245,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"[UNSUPPORTED] crate_root not found: {crate_root}", file=sys.stderr)
         return 2
 
-    # Collect specification sources & input digests
+    # Collect specification sources & input digests (fail-closed on path traversal outside source_root)
     input_digests: Dict[str, str] = {}
     for sf in comp.get("source_files", [comp["crate_root"]]):
         sp = (src_root / sf).resolve()
+        if not sp.is_relative_to(src_root):
+            print(f"[UNSUPPORTED] source_file `{sf}` escapes source_root", file=sys.stderr)
+            return 2
         if sp.is_file():
             input_digests[sf] = sha256_file(sp)
 
@@ -257,6 +260,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     proof_root = (base_dir / proof_cfg.get("source_root", ".")).resolve()
     for ps in proof_cfg.get("sources", []):
         pp = (proof_root / ps["path"]).resolve()
+        if not pp.is_relative_to(proof_root):
+            print(f"[UNSUPPORTED] proof source `{ps['path']}` escapes proof.source_root", file=sys.stderr)
+            return 2
         if pp.is_file():
             input_digests[f"proof:{ps['path']}"] = sha256_file(pp)
             if ps.get("role") == "specification":
@@ -265,6 +271,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     spec_closure_sha256: Optional[str] = None
     if proof_cfg.get("spec_closure"):
         sc_path = (proof_root / proof_cfg["spec_closure"]).resolve()
+        if not sc_path.is_relative_to(proof_root):
+            print(f"[UNSUPPORTED] spec_closure `{proof_cfg['spec_closure']}` escapes proof.source_root", file=sys.stderr)
+            return 2
         sc_sha, sc_err = validate_spec_closure(sc_path)
         if sc_err:
             print(f"[FAIL] {sc_err}", file=sys.stderr)

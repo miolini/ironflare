@@ -80,25 +80,25 @@ Just like `google/anneal`, IronFlare strictly separates **finding a proof** from
 
 ---
 
-## Planned Repository Layout
+## Repository Layout
 
 ```text
 ironflare/
 ├── AGENTS.md               # Engineering rules, TCB boundaries, and per-task workflow
-├── README.md               # Project overview, architecture, and roadmap
+├── README.md               # Project overview, architecture, benchmarks, and roadmap
 ├── PROGRESS.md             # Chronological engineering log, metrics, and milestones
-├── Makefile                # Pure LLVM/MLIR build, verify, test, and benchmark targets
+├── Makefile                # Pure LLVM/MLIR build, verify, audit, test, and benchmark targets
+├── .github/workflows/      # Automated CI verification & benchmark workflow
 ├── trusted/
-│   ├── kernel/             # Ring-0 pure LLVM IR: flat arena, O(P) proof checker, SHA-256 receipt
-│   ├── semantics/          # Ring-0 pure MLIR: Rust MIR Profile v1 & v2 operational semantics
-│   └── ir/                 # Ring-1 pure MLIR/LLVM IR: mechanical MIR schema & fail-closed validator
+│   ├── kernel/             # Ring-0 pure LLVM IR: arena.ll, sha256.ll, checker.ll, replay_main.ll
+│   ├── semantics/          # Ring-0 pure MLIR: mir_v1.mlir & mir_v2.mlir (Tree Borrows + provenance)
+│   └── ir/                 # Ring-1 pure LLVM IR: mir_validate.ll (O(N) fail-closed validator)
 ├── engine/
-│   ├── vcgen/              # Pure MLIR: O(V+E) passified SSA weakest-precondition generator
-│   ├── solver/             # Pure LLVM IR: hash-consed DAG, interval/bitvector/alias solver
-│   └── passes/             # Pure MLIR: canonicalization & SIMD lowering passes
-├── tests/                  # Unit IR tests & differential suites (rustc / Miri / anneal)
-├── benchmarks/             # Latency, throughput, and peak-RSS suites vs google/anneal
-└── tools/                  # Non-TCB build & harness scripts
+│   ├── vcgen/              # Pure MLIR: ssa_wp.mlir, signed_domain.mlir, simd_interval.mlir (<4xi64>)
+│   └── solver/             # Pure LLVM IR: bv_interval.ll, ironflare_main.ll (--batch + .ifcert)
+├── tests/                  # Native LLVM/MLIR unit tests, CLI parity (19 checks), rustc diff (10 checks)
+├── benchmarks/             # Scaling (bench_scaling.py) & head-to-head vs Anneal (bench_vs_anneal.py)
+└── tools/                  # Drop-in cargo-anneal CLI, rustc MIR extractor, anneal-audit
 ```
 
 ---
@@ -213,6 +213,15 @@ make bench
 - **Phase 5 — Differential Testing & Scaling Benchmarks:** Differential harness
   against `rustc -O0` / `rustc -O2` (`tests/diff_rustc.py`) and $N = 100 \dots 50{,}000$
   scaling & Peak-RSS benchmarks (`benchmarks/bench_scaling.py`).
+- **Phase 6 — CFG Guards, SIMD `<4 x i64>` VCGen & Standalone Replay:**
+  Path-sensitive `SwitchInt` branch refinement, Ring-0 rules 16–17, MLIR
+  `vector<4xi64>` batch VCGen (`engine/vcgen/simd_interval.mlir`), Ring-0-only
+  out-of-process `ironflare-replay`, and strict `spec-surface.golden.json`
+  verification.
+- **Phase 7 — Signed MLIR Domain, Inter-Procedural Inlining, Batch Mode & CI:**
+  Two's-complement signed interval domain (`engine/vcgen/signed_domain.mlir`),
+  cycle-safe inter-procedural MIR call inlining, single-process `--batch` crate
+  mode, GitHub Actions CI, and head-to-head `bench_vs_anneal.py`.
 
 ---
 

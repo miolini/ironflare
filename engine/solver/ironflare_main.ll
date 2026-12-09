@@ -9,14 +9,17 @@
 
 declare i32  @open(ptr nocapture readonly, i32, ...)
 declare i64  @read(i32, ptr nocapture, i64)
-declare i64  @write(i32, ptr nocapture readonly, i64)
 declare i32  @close(i32)
+declare ptr  @fopen(ptr nocapture readonly, ptr nocapture readonly)
+declare i64  @fwrite(ptr nocapture readonly, i64, i64, ptr nocapture)
+declare i32  @fclose(ptr nocapture)
 declare i32  @printf(ptr nocapture readonly, ...)
 declare i32  @if_verify_mir_buffer(ptr, i64, ptr, ptr, ptr)
 declare i64  @if_export_cert(ptr, i64)
 
 @file_buf   = internal global [2200000 x i8] zeroinitializer, align 64
 @cert_out   = internal global [2400000 x i8] zeroinitializer, align 64
+@mode_wb    = private unnamed_addr constant [3 x i8] c"wb\00"
 @hex_chars  = private unnamed_addr constant [17 x i8] c"0123456789abcdef\00"
 @fmt_out    = private unnamed_addr constant [42 x i8] c"STATUS=%d STEPS=%d NODES=%d RECEIPT=%s\0A\00\00\00"
 @fmt_batch  = private unnamed_addr constant [50 x i8] c"UNIT=%d STATUS=%d STEPS=%d NODES=%d RECEIPT=%s\0A\00\00\00"
@@ -92,13 +95,13 @@ export_cert:
   br i1 %has_c, label %write_cert_f, label %emit
 
 write_cert_f:
-  %cfd = call i32 (ptr, i32, ...) @open(ptr %cert_path, i32 1537, i32 420)
-  %cfd_ok = icmp sge i32 %cfd, 0
-  br i1 %cfd_ok, label %do_write_cert, label %emit
+  %cfp = call ptr @fopen(ptr %cert_path, ptr @mode_wb)
+  %cfp_ok = icmp ne ptr %cfp, null
+  br i1 %cfp_ok, label %do_write_cert, label %emit
 
 do_write_cert:
-  %nw = call i64 @write(i32 %cfd, ptr @cert_out, i64 %clen)
-  %ccl = call i32 @close(i32 %cfd)
+  %nw = call i64 @fwrite(ptr @cert_out, i64 1, i64 %clen, ptr %cfp)
+  %ccl = call i32 @fclose(ptr %cfp)
   br label %emit
 
 emit:
@@ -133,12 +136,14 @@ check_mode:
   %p_arg1 = getelementptr inbounds ptr, ptr %argv, i64 1
   %arg1   = load ptr, ptr %p_arg1, align 8
   %c0     = load i8, ptr %arg1, align 1
+  %d0     = icmp eq i8 %c0, 45 ; '-'
+  br i1 %d0, label %check_dash2, label %single_mode
+
+check_dash2:
   %p_c1   = getelementptr inbounds i8, ptr %arg1, i64 1
   %c1     = load i8, ptr %p_c1, align 1
-  %d0     = icmp eq i8 %c0, 45 ; '-'
   %d1     = icmp eq i8 %c1, 45 ; '-'
-  %is_bat = and i1 %d0, %d1
-  br i1 %is_bat, label %batch_init, label %single_mode
+  br i1 %d1, label %batch_init, label %single_mode
 
 single_mode:
   %has_cert = icmp sge i32 %argc, 3

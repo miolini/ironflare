@@ -445,7 +445,15 @@ op_add_store:
   br label %inst_cont
 
 op_sub_chk:
-  %sc = call { i64, i64, i32 } @if_vcgen_interval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br i1 %is_signed, label %op_sub_chk_s, label %op_sub_chk_u
+op_sub_chk_s:
+  %scs = call { i64, i64, i32 } @if_vcgen_sinterval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_sub_chk_m
+op_sub_chk_u:
+  %scu = call { i64, i64, i32 } @if_vcgen_interval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_sub_chk_m
+op_sub_chk_m:
+  %sc = phi { i64, i64, i32 } [ %scs, %op_sub_chk_s ], [ %scu, %op_sub_chk_u ]
   %sc_lo = extractvalue { i64, i64, i32 } %sc, 0
   %sc_hi = extractvalue { i64, i64, i32 } %sc, 1
   %sc_ov = extractvalue { i64, i64, i32 } %sc, 2
@@ -454,7 +462,15 @@ op_sub_chk:
   %sc_ub = and i1 %sc_fail_chk, %sc_is_ov
   br i1 %sc_ub, label %ret_ub, label %op_sub_store
 op_sub_unchk:
-  %su = call { i64, i64, i32 } @if_vcgen_interval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br i1 %is_signed, label %op_sub_unchk_s, label %op_sub_unchk_u
+op_sub_unchk_s:
+  %sus = call { i64, i64, i32 } @if_vcgen_sinterval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_sub_unchk_m
+op_sub_unchk_u:
+  %suu = call { i64, i64, i32 } @if_vcgen_interval_sub(i64 %llo, i64 %lhi, i64 %rlo, i64 %rhi, i32 %bits)
+  br label %op_sub_unchk_m
+op_sub_unchk_m:
+  %su = phi { i64, i64, i32 } [ %sus, %op_sub_unchk_s ], [ %suu, %op_sub_unchk_u ]
   %su_lo = extractvalue { i64, i64, i32 } %su, 0
   %su_hi = extractvalue { i64, i64, i32 } %su, 1
   %su_ov = extractvalue { i64, i64, i32 } %su, 2
@@ -466,8 +482,8 @@ op_sub_wrap:
   %sw_hi = extractvalue { i64, i64, i32 } %sw, 1
   br label %op_sub_store
 op_sub_store:
-  %ss_lo = phi i64 [ %sc_lo, %op_sub_chk ], [ %su_lo, %op_sub_unchk ], [ %sw_lo, %op_sub_wrap ]
-  %ss_hi = phi i64 [ %sc_hi, %op_sub_chk ], [ %su_hi, %op_sub_unchk ], [ %sw_hi, %op_sub_wrap ]
+  %ss_lo = phi i64 [ %sc_lo, %op_sub_chk_m ], [ %su_lo, %op_sub_unchk_m ], [ %sw_lo, %op_sub_wrap ]
+  %ss_hi = phi i64 [ %sc_hi, %op_sub_chk_m ], [ %su_hi, %op_sub_unchk_m ], [ %sw_hi, %op_sub_wrap ]
   store i64 %ss_lo, ptr %p_dlo, align 8
   store i64 %ss_hi, ptr %p_dhi, align 8
   %ss_nz = icmp ugt i64 %ss_lo, 0

@@ -253,11 +253,49 @@ def main() -> int:
         assert_eq(rb.returncode, 0, f"ironflare-core --batch failed: {rb.stdout}\n{rb.stderr}")
         assert "UNIT=0 STATUS=0" in rb.stdout and "UNIT=1 STATUS=0" in rb.stdout, f"unexpected batch output: {rb.stdout}"
 
-        # 12. `anneal-audit` monotonic TCB & pure-IR boundary audit
+        # 12. Security & soundness regressions: trailing-byte .ifcert malleability, empty argv[1],
+        #     path traversal escape, and unresolved extern "C" FFI fail-closed rejection
+        malleable = tmp / "trailing.ifcert"
+        malleable.write_bytes(cert_file.read_bytes() + b"\x00")
+        r_mal = run([str(replay_bin), str(malleable)])
+        assert r_mal.returncode != 0, "ironflare-replay MUST reject trailing garbage bytes"
+
+        r_empty = run([str(core_bin), ""])
+        assert_eq(r_empty.returncode, 5, "empty argv[1] must fail cleanly with IO_ERR (5)")
+
+        req_esc = dict(req_ip)
+        req_esc["compilation"] = {
+            "source_root": ".",
+            "crate_root": "lib.rs",
+            "crate_name": "esc",
+            "source_files": ["../outside.rs"],
+        }
+        (ip_dir / "req_esc.json").write_text(json.dumps(req_esc), encoding="utf-8")
+        r_esc = run([str(CARGO_ANNEAL), "verify", "--request", str(ip_dir / "req_esc.json")])
+        assert_eq(r_esc.returncode, 2, "path traversal escaping source_root MUST fail closed (exit 2)")
+
+        ffi_dir = tmp / "ffi_bad"
+        ffi_dir.mkdir()
+        (ffi_dir / "lib.rs").write_text(
+            'extern "C" { fn mystery_ffi() -> u64; }\n'
+            "pub unsafe fn call_ffi() -> u64 { unsafe { mystery_ffi() } }\n",
+            encoding="utf-8",
+        )
+        req_ffi = {
+            "schema_version": 1,
+            "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "ffibad", "source_files": ["lib.rs"]},
+            "scope": {"kind": "selected_unit", "roots": ["call_ffi"]},
+            "proof": {"source_root": ".", "sources": []},
+        }
+        (ffi_dir / "request.json").write_text(json.dumps(req_ffi), encoding="utf-8")
+        r_ffi = run([str(CARGO_ANNEAL), "verify", "--request", str(ffi_dir / "request.json")])
+        assert_eq(r_ffi.returncode, 2, f"unresolved extern C FFI MUST fail closed (UNSUPPORTED=2): {r_ffi.stdout}")
+
+        # 13. `anneal-audit` monotonic TCB & pure-IR boundary audit
         r = run([str(ANNEAL_AUDIT)])
         assert_eq(r.returncode, 0, f"anneal-audit failed: {r.stdout}\n{r.stderr}")
 
-    print("[test] PASS: test_cli_parity (all 19 drop-in google/anneal, CFG, inter-proc, batch, replay & spec-closure checks passed)")
+    print("[test] PASS: test_cli_parity (all 23 drop-in google/anneal, CFG, inter-proc, batch, replay, security & spec-closure checks passed)")
     return 0
 
 

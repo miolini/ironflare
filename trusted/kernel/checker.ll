@@ -556,15 +556,17 @@ r_ptr_safe:
   %ps_vv = and i1 %ps_v0, %ps_v1
   br i1 %ps_vv, label %r_ps_check, label %err_prem
 r_ps_check:
-  %ps_cop = call i8  @if_term_op(i32 %concl)
-  %ps_ptr = call i32 @if_term_lhs(i32 %concl)
-  %ps_op0 = call i8  @if_term_op(i32 %ps_p0)
-  %ps_op1 = call i8  @if_term_op(i32 %ps_p1)
-  %ps_p1l = call i32 @if_term_lhs(i32 %ps_p1)
-  %ps_p1r = call i32 @if_term_rhs(i32 %ps_p1)
-  %ps_rz  = call { i64, i1 } @read_const64(i32 %ps_p1r)
-  %ps_vz  = extractvalue { i64, i1 } %ps_rz, 0
-  %ps_kz  = extractvalue { i64, i1 } %ps_rz, 1
+  %ps_cop   = call i8  @if_term_op(i32 %concl)
+  %ps_ptr   = call i32 @if_term_lhs(i32 %concl)
+  %ps_alloc = call i32 @if_term_rhs(i32 %concl)
+  %ps_op0   = call i8  @if_term_op(i32 %ps_p0)
+  %ps_p0r   = call i32 @if_term_rhs(i32 %ps_p0)
+  %ps_op1   = call i8  @if_term_op(i32 %ps_p1)
+  %ps_p1l   = call i32 @if_term_lhs(i32 %ps_p1)
+  %ps_p1r   = call i32 @if_term_rhs(i32 %ps_p1)
+  %ps_rz    = call { i64, i1 } @read_const64(i32 %ps_p1r)
+  %ps_vz    = extractvalue { i64, i1 } %ps_rz, 0
+  %ps_kz    = extractvalue { i64, i1 } %ps_rz, 1
 
   ; Check arg0 is power of two: arg0 > 0 && (arg0 & (arg0 - 1)) == 0
   %al_pos = icmp sgt i32 %arg0, 0
@@ -578,12 +580,14 @@ r_ps_check:
   %ps_3 = icmp eq i8 %ps_op1, 21
   %ps_4 = icmp eq i32 %ps_p1l, %ps_ptr
   %ps_5 = icmp eq i64 %ps_vz, 0
+  %ps_6 = icmp eq i32 %ps_p0r, %ps_alloc
   %ps_a = and i1 %ps_1, %ps_2
   %ps_b = and i1 %ps_3, %ps_4
   %ps_c = and i1 %ps_5, %ps_kz
   %ps_d = and i1 %ps_a, %ps_b
   %ps_e = and i1 %ps_c, %al_ok
-  %ps_ok = and i1 %ps_d, %ps_e
+  %ps_f = and i1 %ps_d, %ps_e
+  %ps_ok = and i1 %ps_f, %ps_6
   br i1 %ps_ok, label %step_ok, label %err_mismatch
 
 ; RULE 16: INTERVAL_SUBSUME — from prem0: OP_INTERVAL(x, [lo1, hi1]),

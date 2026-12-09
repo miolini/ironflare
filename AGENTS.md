@@ -108,6 +108,7 @@ export LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
 "$LLVM_BIN/mlir-opt" path/to/file.mlir \
   --convert-scf-to-cf \
   --convert-cf-to-llvm \
+  --convert-vector-to-llvm \
   --convert-arith-to-llvm \
   --convert-func-to-llvm \
   --finalize-memref-to-llvm \

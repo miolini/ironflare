@@ -476,7 +476,8 @@ def _inline_local_calls(funcs: Dict[str, CapturedFunction], max_depth: int = 8) 
                         return
                     callee = funcs.get(cname)
                     if callee is None:
-                        continue
+                        cf.unsupported_reason = f"unresolved external/FFI call `{cname}` is unsupported"
+                        return
                     resolve_fn(cname, stack | {name}, depth + 1)
                     if callee.unsupported_reason:
                         cf.unsupported_reason = callee.unsupported_reason
