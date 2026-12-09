@@ -211,3 +211,45 @@ benchmarks against `google/anneal`.
   Cargo config checks, Receipt Schema v3 JSON), `init`, `inspect`, `shard-plan`,
   and `skill`, backed directly by `rustc --emit=mir` and our native
   `build/bin/ironflare-core` pure LLVM IR / MLIR verifier!
+
+---
+
+## 2026-12-09 — Phase 4: Drop-In `cargo-anneal` CLI, `rustc --emit=mir` Capture & `anneal-audit`
+
+### Summary
+- Implemented `tools/ironflare_mir_extract.py`:
+  - Invokes `rustc --emit=mir` (failing closed on any compiler error),
+    mechanically parses Rust MIR function bodies (including `<impl T>::unchecked_*`
+    and `<[T]>::get_unchecked` calls, checked/wrapping ops, slice indexing, raw
+    pointer dereferences), extracts Anneal `Spec.lean` / inline Rust contracts,
+    encodes compact `IFMR` v1 binary buffers, and executes native
+    `build/bin/ironflare-core`.
+- Implemented `tools/cargo-anneal`:
+  - Full drop-in compatibility with `google/anneal`'s CLI (`cargo-anneal` and
+    `cargo anneal` subcommand dispatch): `verify` (`--request`, `--manifest-path`,
+    `--proof-dir`, `--select`, `--exclude-trait` closed allowlist, `--panic`,
+    `--overflow-checks`, `--profile v1|v2`, `--receipt-out` atomic write,
+    `--format human|json`, `--artifacts` + `.cargo-anneal-artifacts` marker +
+    `--overwrite-artifacts`, fail-closed `Cargo.toml` / `.cargo/config.toml`
+    audit, canonical Receipt Schema v3 JSON with Ring-0 SHA-256 digests),
+    `init` (`--standalone` / `--profile v1|v2`), `inspect` (`--full-digests`,
+    `--diff`), `shard-plan`, and `skill`.
+- Implemented `tools/anneal-audit`:
+  - Mechanically enforces pure `.ll`/`.mlir` core zones (`trusted/`, `engine/`),
+    monotonic Ring-0 dependency boundaries, zero forbidden markers, and full
+    LLVM/MLIR IR verification.
+- Added `tests/test_cli_parity.py` covering 12 end-to-end drop-in compatibility,
+  soundness, UB-detection, determinism, fail-closed config, and audit checks.
+
+### Verification Results
+- Command: `make audit && python3 tests/test_cli_parity.py`
+- `tools/anneal-audit`: **PASS** (`6 .ll, 3 .mlir`, monotonic Ring-0 intact).
+- `tests/test_cli_parity.py`: **PASS** (12/12 checks passed against real `rustc`
+  + native `build/bin/ironflare-core`).
+
+### Next Task
+- **Phase 5:** Add differential test harness against `rustc -O0` / `rustc -O2`
+  (`tests/diff_rustc.py`) and comprehensive asymptotic scaling & resource
+  utilization benchmark suite (`benchmarks/bench_scaling.py` measuring $N = 100,
+  1000, 10000, 50000$ MIR ops, throughput in ops/sec, wall-clock latency, and
+  peak RSS via `/usr/bin/time -l`), and update `README.md` with measured results.

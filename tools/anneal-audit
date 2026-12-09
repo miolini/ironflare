@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""IronFlare Monotonic TCB Boundary, Pure-IR Compliance & Hygiene Auditor (`anneal-audit`).
+
+Enforces AGENTS.md invariants mechanically:
+  1. Pure LLVM IR (.ll) and MLIR (.mlir) ONLY inside `trusted/` and `engine/`.
+  2. Monotonic Ring-0 dependency boundary (`trusted/kernel/` never references
+     `trusted/ir/`, `engine/`, `tests/`, or `tools/`).
+  3. Zero forbidden `TODO` markers across code and IR files.
+  4. Full `llvm-as`, `opt -passes=verify`, and `mlir-opt` + `mlir-translate` verification.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LLVM_BIN = Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
+ALLOWED_CORE_EXTS = {".ll", ".mlir"}
+
+
+def check_pure_ir_zones() -> list[str]:
+    errors = []
+    for zone in ("trusted", "engine"):
+        zpath = REPO_ROOT / zone
+        if not zpath.exists():
+            continue
+        for p in sorted(zpath.rglob("*")):
+            if p.is_file() and p.suffix not in ALLOWED_CORE_EXTS:
+                errors.append(f"[TCB-LANG] Forbidden non-IR file in `{zone}/`: {p.relative_to(REPO_ROOT)}")
+    return errors
+
+
+def check_ring0_monotonicity() -> list[str]:
+    errors = []
+    kernel_dir = REPO_ROOT / "trusted" / "kernel"
+    forbidden_syms = ("@if_mir_validate", "@if_vcgen_", "@if_verify_mir_buffer")
+    if kernel_dir.exists():
+        for p in sorted(kernel_dir.glob("*.ll")):
+            txt = p.read_text(encoding="utf-8")
+            for sym in forbidden_syms:
+                if sym in txt:
+                    errors.append(f"[RING0-DEP] `{p.relative_to(REPO_ROOT)}` references higher-ring symbol `{sym}`")
+    return errors
+
+
+def check_todo_markers() -> list[str]:
+    errors = []
+    pat = re.compile(r"\bT" + r"ODO\b")
+    for zone in ("trusted", "engine", "tests", "tools", "benchmarks"):
+        zpath = REPO_ROOT / zone
+        if not zpath.exists():
+            continue
+        for p in sorted(zpath.rglob("*")):
+            if not p.is_file() or p.name == "anneal-audit":
+                continue
+            if p.suffix in (".ll", ".mlir", ".py", ".sh", ".rs"):
+                for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if pat.search(line):
+                        errors.append(f"[HYGIENE] Forbidden marker at {p.relative_to(REPO_ROOT)}:{lineno}")
+    return errors
+
+
+def check_ir_verification() -> list[str]:
+    errors = []
+    proc = subprocess.run(["make", "verify"], cwd=REPO_ROOT, capture_output=True, text=True)
+    if proc.returncode != 0:
+        errors.append(f"[IR-VERIFY] `make verify` failed:\n{proc.stdout}\n{proc.stderr}")
+    return errors
+
+
+def main() -> int:
+    all_errors: list[str] = []
+    all_errors.extend(check_pure_ir_zones())
+    all_errors.extend(check_ring0_monotonicity())
+    all_errors.extend(check_todo_markers())
+    all_errors.extend(check_ir_verification())
+
+    if all_errors:
+        print("[AUDIT FAIL] IronFlare TCB audit detected violations:", file=sys.stderr)
+        for e in all_errors:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+
+    ll_count = len(list((REPO_ROOT / "trusted").rglob("*.ll"))) + len(list((REPO_ROOT / "engine").rglob("*.ll")))
+    mlir_count = len(list((REPO_ROOT / "trusted").rglob("*.mlir"))) + len(list((REPO_ROOT / "engine").rglob("*.mlir")))
+    print(f"[AUDIT OK] Pure LLVM IR/MLIR TCB verified ({ll_count} .ll, {mlir_count} .mlir), monotonic Ring-0 intact, zero hygiene violations.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

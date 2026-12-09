@@ -39,11 +39,14 @@ CORE_OBJS := \
 	$(OBJ_DIR)/ssa_wp.o \
 	$(OBJ_DIR)/bv_interval.o
 
-.PHONY: all core verify verify-ll verify-mlir test bench clean
+.PHONY: all core verify verify-ll verify-mlir audit test bench clean
 
-all: verify core test
+all: verify core audit test
 
 core: $(BIN_DIR)/ironflare-core
+
+audit:
+	@./tools/anneal-audit
 
 $(BUILD_DIR) $(BIN_DIR) $(OBJ_DIR) $(GEN_DIR):
 	@mkdir -p $@
@@ -123,6 +126,8 @@ test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(B
 	@echo "[test] Running End-to-End Pipeline & 10k-op MIR verification test..."
 	@$(BIN_DIR)/test_pipeline
 	@echo "[test] PASS: test_pipeline"
+	@echo "[test] Running Drop-In cargo-anneal CLI parity & rustc MIR test suite..."
+	@python3 tests/test_cli_parity.py
 
 bench: $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
 	@echo "[bench] Ring-0 arena (65,536 inserts + 65,536 lookups + overflow):"

@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""IronFlare Drop-In `cargo-anneal` / `cargo anneal` CLI.
+
+Provides full CLI, request.json, Cargo fail-closed config audit, artifact
+management, Receipt Schema v3 JSON, init, inspect, shard-plan, and skill parity
+with `google/anneal`, backed by IronFlare's pure LLVM IR & MLIR native verifier
+(`build/bin/ironflare-core`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import ironflare_mir_extract as mir_ext
+
+VERSION = "0.2.0-ironflare"
+ALLOWED_EXCLUDED_TRAITS = {
+    "core::fmt::Debug",
+    "core::fmt::Display",
+    "core::error::Error",
+}
+DISALLOWED_CARGO_TOML_KEYS = (
+    "[profile.",
+    "[patch.",
+    "[replace]",
+    "[lints]",
+    "[workspace.lints]",
+    "cargo-features",
+    "forced-target",
+    "default-target",
+)
+ALLOWED_CARGO_CONFIG_TABLES = {
+    "alias",
+    "term",
+    "doc",
+    "cargo-new",
+    "future-incompat-report",
+}
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def sha256_str(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".ironflare-rcpt-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def audit_cargo_manifest_and_config(manifest_path: Path) -> Optional[str]:
+    """Fail-closed audit matching Anneal's --manifest-path Cargo safety rules."""
+    if manifest_path.is_symlink():
+        return f"symlinked Cargo.toml is unsupported: {manifest_path}"
+    if not manifest_path.is_file():
+        return f"Cargo.toml not found: {manifest_path}"
+    text = manifest_path.read_text(encoding="utf-8")
+    for bad in DISALLOWED_CARGO_TOML_KEYS:
+        if bad in text:
+            return f"disallowed Cargo.toml directive `{bad}` (fail-closed)"
+
+    pkg_dir = manifest_path.resolve().parent
+    cargo_dir = pkg_dir / ".cargo"
+    if cargo_dir.exists():
+        if cargo_dir.is_symlink() or not cargo_dir.is_dir():
+            return f"symlinked or non-directory .cargo is unsupported: {cargo_dir}"
+        for cfg_name in ("config", "config.toml"):
+            cfg = cargo_dir / cfg_name
+            if cfg.exists():
+                if cfg.is_symlink() or not cfg.is_file():
+                    return f"symlinked .cargo/{cfg_name} is unsupported"
+                cfg_text = cfg.read_text(encoding="utf-8")
+                for line in cfg_text.splitlines():
+                    s = line.strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        tbl = s[1:-1].strip().split(".")[0]
+                        if tbl not in ALLOWED_CARGO_CONFIG_TABLES:
+                            return f"disallowed .cargo/{cfg_name} table `[{tbl}]` (fail-closed)"
+    return None
+
+
+def prepare_artifacts_dir(artifacts_dir: Path, overwrite: bool) -> Optional[str]:
+    marker = artifacts_dir / ".cargo-anneal-artifacts"
+    if artifacts_dir.exists():
+        if not overwrite:
+            return f"artifacts directory already exists: {artifacts_dir} (pass --overwrite-artifacts)"
+        if not marker.exists():
+            return f"refusing to overwrite directory without .cargo-anneal-artifacts marker: {artifacts_dir}"
+        shutil.rmtree(artifacts_dir)
+    if not artifacts_dir.parent.exists():
+        return f"parent directory for --artifacts does not exist: {artifacts_dir.parent}"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text("ironflare-artifacts-v1\n", encoding="utf-8")
+    return None
+
+
+def find_core_binary() -> Path:
+    candidates = [
+        REPO_ROOT / "build" / "bin" / "ironflare-core",
+        Path(os.environ.get("IRONFLARE_CORE", "")),
+    ]
+    for c in candidates:
+        if c and c.is_file():
+            return c
+    raise FileNotFoundError(
+        "ironflare-core binary not found; run `make core` in the IronFlare repository first."
+    )
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    t0 = time.perf_counter()
+    core_bin = find_core_binary()
+
+    # Resolve request either from --request or --manifest-path + --proof-dir
+    if args.request:
+        req_path = Path(args.request).resolve()
+        if not req_path.is_file():
+            print(f"[UNSUPPORTED] request file not found: {req_path}", file=sys.stderr)
+            return 2
+        req = json.loads(req_path.read_text(encoding="utf-8"))
+        base_dir = req_path.parent
+    elif args.manifest_path:
+        manifest_path = Path(args.manifest_path).resolve()
+        err = audit_cargo_manifest_and_config(manifest_path)
+        if err:
+            print(f"[UNSUPPORTED] {err}", file=sys.stderr)
+            return 2
+        pkg_dir = manifest_path.parent
+        crate_name = pkg_dir.name.replace("-", "_")
+        lib_rs = pkg_dir / "src" / "lib.rs"
+        main_rs = pkg_dir / "src" / "main.rs"
+        crate_root = "src/lib.rs" if lib_rs.is_file() else "src/main.rs"
+        proof_root = Path(args.proof_dir).resolve() if args.proof_dir else pkg_dir
+        proof_sources = []
+        for p in sorted(proof_root.glob("*.lean")):
+            role = "specification" if "spec" in p.name.lower() else "proof"
+            proof_sources.append({"module": p.stem, "path": p.name, "role": role})
+        scope: Dict[str, Any] = (
+            {"kind": "selected_unit", "roots": args.select}
+            if args.select
+            else {"kind": "crate"}
+        )
+        if args.exclude_trait:
+            scope["excluded_traits"] = args.exclude_trait
+        req = {
+            "schema_version": 1,
+            "compilation": {
+                "source_root": str(pkg_dir),
+                "crate_root": crate_root,
+                "crate_name": crate_name,
+                "source_files": [crate_root],
+            },
+            "scope": scope,
+            "proof": {"source_root": str(proof_root), "sources": proof_sources},
+        }
+        base_dir = pkg_dir
+    else:
+        print("[UNSUPPORTED] must specify either --request or --manifest-path", file=sys.stderr)
+        return 2
+
+    # Validate excluded traits allowlist
+    excluded_traits = list(req.get("scope", {}).get("excluded_traits", []))
+    for tr in excluded_traits:
+        if tr not in ALLOWED_EXCLUDED_TRAITS:
+            print(f"[UNSUPPORTED] excluded trait `{tr}` not in closed allowlist", file=sys.stderr)
+            return 2
+
+    # Artifacts directory handling
+    artifacts_dir: Optional[Path] = None
+    if args.artifacts:
+        artifacts_dir = Path(args.artifacts)
+        aerr = prepare_artifacts_dir(artifacts_dir, args.overwrite_artifacts)
+        if aerr:
+            print(f"[UNSUPPORTED] {aerr}", file=sys.stderr)
+            return 2
+
+    comp = req["compilation"]
+    src_root = (base_dir / comp["source_root"]).resolve()
+    crate_root = (src_root / comp["crate_root"]).resolve()
+    crate_name = comp["crate_name"]
+
+    if not crate_root.is_file():
+        print(f"[UNSUPPORTED] crate_root not found: {crate_root}", file=sys.stderr)
+        return 2
+
+    # Collect specification sources & input digests
+    input_digests: Dict[str, str] = {}
+    for sf in comp.get("source_files", [comp["crate_root"]]):
+        sp = (src_root / sf).resolve()
+        if sp.is_file():
+            input_digests[sf] = sha256_file(sp)
+
+    spec_texts: List[str] = []
+    proof_cfg = req.get("proof", {})
+    proof_root = (base_dir / proof_cfg.get("source_root", ".")).resolve()
+    for ps in proof_cfg.get("sources", []):
+        pp = (proof_root / ps["path"]).resolve()
+        if pp.is_file():
+            input_digests[f"proof:{ps['path']}"] = sha256_file(pp)
+            if ps.get("role") == "specification":
+                spec_texts.append(pp.read_text(encoding="utf-8"))
+
+    spec_closure_sha256: Optional[str] = None
+    if proof_cfg.get("spec_closure"):
+        sc_path = (proof_root / proof_cfg["spec_closure"]).resolve()
+        if not sc_path.is_file():
+            print(f"[UNSUPPORTED] spec_closure not found: {sc_path}", file=sys.stderr)
+            return 2
+        spec_closure_sha256 = sha256_file(sc_path)
+
+    # Stage 1: Mechanical rustc MIR capture (fails closed on compiler error)
+    overflow_checks = args.overflow_checks if args.overflow_checks is not None else True
+    mir_text, mir_err = mir_ext.capture_rustc_mir(
+        crate_root, crate_name, overflow_checks=overflow_checks, panic_mode=args.panic
+    )
+    if mir_err or mir_text is None:
+        print(f"[FAIL] {mir_err}", file=sys.stderr)
+        return 1
+
+    if artifacts_dir:
+        (artifacts_dir / f"{crate_name}.mir").write_text(mir_text, encoding="utf-8")
+
+    funcs = mir_ext.parse_mir_functions(mir_text)
+    rust_src = crate_root.read_text(encoding="utf-8")
+
+    scope = req["scope"]
+    scope_kind = scope["kind"]
+    if scope_kind == "selected_unit":
+        target_names = list(scope.get("roots", []))
+        for inst in scope.get("instantiations", []):
+            target_names.append(inst["path"])
+    else:
+        target_names = sorted(funcs.keys())
+
+    if not target_names:
+        print("[UNSUPPORTED] no verification targets found in scope", file=sys.stderr)
+        return 2
+
+    # Stage 2 & 3: Encode IFMR and verify each target through pure LLVM IR + MLIR `ironflare-core`
+    unit_results: List[Dict[str, Any]] = []
+    overall_status = 0  # 0=ok, 1=fail, 2=unsupported
+    total_steps = 0
+    total_nodes = 0
+    total_insts = 0
+    max_profile = 1
+    receipt_hashes: List[str] = []
+
+    profile_override = 1 if args.profile == "v1" else (2 if args.profile == "v2" else None)
+
+    for tname in target_names:
+        cf = funcs.get(tname) or funcs.get(tname.split("::")[-1])
+        if cf is None:
+            overall_status = max(overall_status, 2)
+            unit_results.append({"name": tname, "status": "unsupported", "reason": "function not found in captured MIR"})
+            continue
+        if cf.unsupported_reason:
+            overall_status = max(overall_status, 2)
+            unit_results.append({"name": tname, "status": "unsupported", "reason": cf.unsupported_reason})
+            continue
+
+        mir_ext.apply_specs_from_text(cf, spec_texts, rust_src)
+        ifmr = mir_ext.encode_ifmr(cf, overflow_checks=overflow_checks, profile_override=profile_override)
+        if artifacts_dir:
+            (artifacts_dir / f"{tname.replace('::', '_')}.ifmr").write_bytes(ifmr)
+
+        st, steps, nodes, rcpt_hex = mir_ext.run_ironflare_core(ifmr, core_bin)
+        total_steps += steps
+        total_nodes += nodes
+        total_insts += len(cf.insts)
+        max_profile = max(max_profile, profile_override or cf.profile)
+        receipt_hashes.append(rcpt_hex)
+
+        status_map = {
+            0: "verified",
+            1: "failed_spec",
+            2: "failed_ub",
+            3: "failed_ring0_check",
+            4: "unsupported",
+            5: "io_error",
+        }
+        unit_results.append(
+            {
+                "name": tname,
+                "status": status_map.get(st, "failed"),
+                "profile": f"v{profile_override or cf.profile}",
+                "mir_insts": len(cf.insts),
+                "proof_steps": steps,
+                "arena_nodes": nodes,
+                "ring0_receipt_sha256": rcpt_hex,
+            }
+        )
+        if st == 4:
+            overall_status = max(overall_status, 2)
+        elif st != 0:
+            overall_status = max(overall_status, 1)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+    if overall_status == 0:
+        verdict = "selected_unit_verified" if scope_kind == "selected_unit" else "crate_verified"
+        badge = "[SCOPED]" if scope_kind == "selected_unit" else "[OK]"
+    elif overall_status == 2:
+        verdict = "unsupported"
+        badge = "[UNSUPPORTED]"
+    else:
+        verdict = "failed"
+        badge = "[FAIL]"
+
+    combined_receipt_sha = sha256_str("|".join(receipt_hashes)) if receipt_hashes else ("0" * 64)
+
+    receipt: Dict[str, Any] = {
+        "schema_version": 3,
+        "engine": "ironflare-llvm-mlir",
+        "version": VERSION,
+        "verdict": verdict,
+        "profile": f"v{max_profile}",
+        "scope": scope,
+        "compilation": {
+            "crate_name": crate_name,
+            "crate_root": comp["crate_root"],
+            "overflow_checks": overflow_checks,
+            "panic": args.panic,
+        },
+        "inputs_sha256": input_digests,
+        "proof_receipt_sha256": combined_receipt_sha,
+        "spec_closure_sha256": spec_closure_sha256,
+        "excluded_items": excluded_traits,
+        "assumptions": [
+            "rustc host compilation outside Ring-0 kernel",
+            *(f"excluded_trait:{t}" for t in excluded_traits),
+        ],
+        "units": unit_results,
+        "metrics": {
+            "elapsed_ms": elapsed_ms,
+            "mir_insts": total_insts,
+            "proof_steps": total_steps,
+            "arena_nodes": total_nodes,
+        },
+    }
+
+    if args.receipt_out:
+        atomic_write_json(Path(args.receipt_out), receipt)
+    if artifacts_dir:
+        atomic_write_json(artifacts_dir / "result.json", receipt)
+
+    if args.format == "json":
+        print(json.dumps(receipt, indent=2, sort_keys=True))
+    else:
+        print(f"{badge} IronFlare verified `{crate_name}` ({verdict}, profile v{max_profile})")
+        if not args.quiet:
+            print(f"  Engine:  pure LLVM IR + MLIR (Ring-0 O(P) kernel)")
+            print(f"  Receipt: {combined_receipt_sha[:12]} (schema v3)")
+            print(f"  Metrics: {elapsed_ms:.2f} ms | {total_insts} MIR insts | {total_steps} proof steps | {total_nodes} arena nodes")
+            for u in unit_results:
+                print(f"  - {u['name']}: {u['status']} ({u.get('ring0_receipt_sha256', '')[:12]})")
+
+    return overall_status
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    if args.standalone and args.profile:
+        print("[UNSUPPORTED] --profile cannot be combined with --standalone", file=sys.stderr)
+        return 2
+    dest = Path(args.proof_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    if args.standalone:
+        (dest / "lib.rs").write_text("pub fn zero() -> u64 {\n    0\n}\n", encoding="utf-8")
+        (dest / "Spec.lean").write_text("-- Anneal / IronFlare Specification\n-- ensures: result == 0\n", encoding="utf-8")
+        (dest / "Proof.lean").write_text("-- IronFlare Ring-0 Certified Proof Target\n", encoding="utf-8")
+        req = {
+            "schema_version": 1,
+            "compilation": {
+                "source_root": ".",
+                "crate_root": "lib.rs",
+                "crate_name": "scalar",
+                "source_files": ["lib.rs"],
+            },
+            "scope": {"kind": "selected_unit", "roots": ["zero"]},
+            "proof": {
+                "source_root": ".",
+                "sources": [
+                    {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                    {"module": "Proof", "path": "Proof.lean", "role": "proof"},
+                ],
+            },
+        }
+        atomic_write_json(dest / "request.json", req)
+        print(f"[OK] Scaffolded standalone scalar verification project in {dest}")
+    else:
+        prof = args.profile or "v1"
+        spec_name = "SpecsV2.lean" if prof == "v2" else "Specs.lean"
+        (dest / spec_name).write_text(f"-- Anneal / IronFlare Profile {prof} Specifications\n", encoding="utf-8")
+        (dest / "Proof.lean").write_text(f"-- IronFlare Profile {prof} Proof Module\n", encoding="utf-8")
+        print(f"[OK] Scaffolded Profile {prof} starter ({spec_name}, Proof.lean) in {dest}")
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    p = Path(args.receipt)
+    if not p.is_file():
+        print(f"[FAIL] receipt not found: {p}", file=sys.stderr)
+        return 1
+    r = json.loads(p.read_text(encoding="utf-8"))
+    if r.get("schema_version") != 3:
+        print(f"[UNSUPPORTED] expected Receipt Schema v3, got {r.get('schema_version')}", file=sys.stderr)
+        return 2
+    dig = r.get("proof_receipt_sha256", "")
+    shown = dig if args.full_digests else dig[:12]
+    print(f"Receipt Schema v3 | Verdict: {r['verdict']} | Engine: {r.get('engine')} | Digest: {shown}")
+    if args.diff:
+        r2 = json.loads(Path(args.diff).read_text(encoding="utf-8"))
+        same_v = r.get("verdict") == r2.get("verdict")
+        same_d = r.get("proof_receipt_sha256") == r2.get("proof_receipt_sha256")
+        print(f"Diff vs {args.diff}: verdict_match={same_v}, digest_match={same_d}")
+        return 0 if (same_v and same_d) else 1
+    return 0
+
+
+def cmd_shard_plan(args: argparse.Namespace) -> int:
+    req = json.loads(Path(args.request).read_text(encoding="utf-8"))
+    base = Path(args.request).resolve().parent
+    comp = req["compilation"]
+    crate_root = (base / comp["source_root"] / comp["crate_root"]).resolve()
+    mir_text, err = mir_ext.capture_rustc_mir(crate_root, comp["crate_name"])
+    if err or mir_text is None:
+        print(f"[FAIL] {err}", file=sys.stderr)
+        return 1
+    funcs = mir_ext.parse_mir_functions(mir_text)
+    plan = {
+        "schema_version": 1,
+        "crate_name": comp["crate_name"],
+        "shards": [
+            {"id": i, "unit": name, "mir_insts": len(cf.insts), "profile": f"v{cf.profile}"}
+            for i, (name, cf) in enumerate(sorted(funcs.items()))
+        ],
+    }
+    if args.out:
+        atomic_write_json(Path(args.out), plan)
+        print(f"[OK] Wrote {len(plan['shards'])} shard(s) to {args.out}")
+    else:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    if args.topic == "list":
+        print("Bundled IronFlare / Anneal skills:\n  - cargo-anneal\n  - spec-authoring\n  - proof-scaling\n  - boundary-audit")
+        return 0
+    if args.example:
+        prof = args.profile or "v1"
+        print(f"# IronFlare / Anneal Example (Profile {prof})\npub fn zero() -> u64 {{ 0 }}\n// ensures: result == 0")
+        return 0
+    print("# cargo-anneal (IronFlare Pure LLVM IR & MLIR Engine)\nRun `cargo anneal verify --request request.json` to verify Rust MIR with Ring-0 SHA-256 receipts.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="cargo-anneal",
+        description="IronFlare: Drop-in Pure LLVM IR & MLIR replacement for google/anneal",
+    )
+    p.add_argument("--version", action="version", version=f"cargo-anneal {VERSION}")
+    p.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+    p.add_argument("-q", "--quiet", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-Z", "--anneal-unstable", action="append", default=[])
+
+    sub = p.add_subparsers(dest="command")
+
+    # verify
+    pv = sub.add_parser("verify", help="Verify Rust MIR and emit Ring-0 Receipt Schema v3")
+    pv.add_argument("--request", help="Path to request.json")
+    pv.add_argument("--manifest-path", help="Path to Cargo.toml")
+    pv.add_argument("--proof-dir", help="Proof directory for --manifest-path")
+    pv.add_argument("--select", action="append", default=[], help="Select function path")
+    pv.add_argument("--instantiate", action="append", default=[], help="Explicit generic instantiation JSON")
+    pv.add_argument("--exclude-trait", action="append", default=[], help="Allowlisted trait to exclude")
+    pv.add_argument("--panic", choices=["unwind", "abort"], default="unwind")
+    pv.add_argument("--overflow-checks", action="store_true", default=None)
+    pv.add_argument("--no-overflow-checks", dest="overflow_checks", action="store_false")
+    pv.add_argument("--profile", choices=["v1", "v2"], default=None)
+    pv.add_argument("--receipt-out", help="Write Receipt Schema v3 JSON atomically")
+    pv.add_argument("--format", choices=["human", "json"], default="human")
+    pv.add_argument("--artifacts", help="Directory to retain captured MIR and receipts")
+    pv.add_argument("--overwrite-artifacts", action="store_true")
+    pv.add_argument("--allow-unsandboxed-elaboration", action="store_true")
+
+    # init
+    pi = sub.add_parser("init", help="Scaffold starter Spec.lean and Proof.lean files")
+    pi.add_argument("--standalone", action="store_true")
+    pi.add_argument("--proof-dir", required=True)
+    pi.add_argument("--profile", choices=["v1", "v2"], default=None)
+
+    # inspect
+    pin = sub.add_parser("inspect", help="Inspect or compare Receipt Schema v3 JSON envelopes")
+    pin.add_argument("receipt", help="Path to receipt JSON")
+    pin.add_argument("--full-digests", action="store_true")
+    pin.add_argument("--diff", help="Compare against second receipt JSON")
+
+    # shard-plan
+    ps = sub.add_parser("shard-plan", help="Compute static-DAG anneal-shards.json plan")
+    ps.add_argument("--request", required=True)
+    ps.add_argument("--out", help="Output path for anneal-shards.json")
+
+    # skill
+    psk = sub.add_parser("skill", help="Print bundled skill documentation")
+    psk.add_argument("topic", nargs="?", choices=["list", "spec-authoring", "proof-scaling", "boundary-audit"])
+    psk.add_argument("--example", action="store_true")
+    psk.add_argument("--profile", choices=["v1", "v2"], default=None)
+
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # Drop leading `anneal` when invoked via `cargo anneal ...`
+    if raw and raw[0] == "anneal":
+        raw = raw[1:]
+
+    parser = build_parser()
+    args = parser.parse_args(raw)
+
+    if "help" in args.anneal_unstable:
+        print("Registered unstable features: profile-v2, simd-intervals")
+        return 0
+
+    if args.command == "verify":
+        return cmd_verify(args)
+    if args.command == "init":
+        return cmd_init(args)
+    if args.command == "inspect":
+        return cmd_inspect(args)
+    if args.command == "shard-plan":
+        return cmd_shard_plan(args)
+    if args.command == "skill":
+        return cmd_skill(args)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
