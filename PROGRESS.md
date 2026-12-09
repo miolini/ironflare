@@ -292,3 +292,52 @@ benchmarks against `google/anneal`.
 ### Status
 - All 6 phases (Phase 0 through Phase 5) complete, verified, audited, and
   pushed to `origin/main`.
+
+---
+
+## 2026-12-09 — Phase 6: Path-Sensitive CFG Branch Guards, SIMD `<4 x i64>` MLIR VCGen & Standalone Ring-0 Replay Kernel
+
+### Summary
+Implemented the top 3 high-impact architectural upgrades:
+1. **Path-Sensitive `SwitchInt` CFG Branch Refinement & Ring-0 Rules 16–17:**
+   - Extended `trusted/kernel/checker.ll` with `RULE_INTERVAL_SUBSUME (16)` and
+     `RULE_LOOP_INVARIANT (17)` (verified in $O(1)$ per step in Ring-0).
+   - Extended `tools/ironflare_mir_extract.py` to track basic blocks,
+     `PtrMetadata`/`Len` slice-length aliases, and `SwitchInt` branch guards
+     (`if b == 0 { 0 } else { a / b }` and `if idx < s.len() { *s.get_unchecked(idx) } else { 0 }`),
+     automatically discharging UB obligations with zero manual preconditions.
+   - Extended `engine/solver/bv_interval.ll` to propagate verified slice
+     element reference safety (`loc_ptr_valid` / `loc_ptr_align`) after
+     bounds-checked `MIR_SLICE_INDEX`.
+2. **SIMD Vectorized `<4 x i64>` Batch Interval VCGen in Pure MLIR:**
+   - Implemented `engine/vcgen/simd_interval.mlir` using MLIR `vector` dialect
+     (`vector<4xi64>`, `vector.reduction <or>/<and>`) lowered via
+     `--convert-vector-to-llvm` for 4-lane parallel interval addition,
+     subtraction, overflow detection, and Profile v2 bounds checking.
+   - Added `tests/test_simd_vcgen.ll` verifying all 3 SIMD kernels + 1,000,000
+     parallel 64-bit interval propagations.
+3. **Standalone Out-of-Process Ring-0 Proof Replay Kernel & `SpecClosure` Check:**
+   - Implemented `trusted/kernel/replay_main.ll` (`build/bin/ironflare-replay`),
+     linking **only Ring-0** (`arena.o`, `sha256.o`, `checker.o`) with zero
+     Ring-1 or `engine/` dependencies, replaying `.ifcert` proof certificates
+     independently from scratch.
+   - Added `@if_export_cert` to `engine/solver/bv_interval.ll` and optional
+     `.ifcert` export to `engine/solver/ironflare_main.ll`.
+   - Wired `--replay` and strict `proof.spec_closure` (`spec-surface.golden.json`
+     duplicate-free JSON, refutation & fatal warning rejection, SHA-256
+     binding) into `tools/cargo-anneal`, and expanded `tests/test_cli_parity.py`
+     to 16 end-to-end checks.
+
+### Verification & Measured Benchmark Results
+- Command: `make all && /usr/bin/time -l build/bin/test_simd_vcgen`
+- `tools/anneal-audit`: **PASS** (`7 .ll, 4 .mlir` core files verified,
+  monotonic Ring-0 intact).
+- All 8 test suites (`test_arena`, `test_sha256`, `test_checker`,
+  `test_semantics`, `test_simd_vcgen`, `test_pipeline`, `test_cli_parity`
+  16/16, `diff_rustc` 8/8): **PASS**.
+- `build/bin/test_simd_vcgen` (1,000,000 64-bit interval propagations via
+  MLIR `vector<4xi64>`):
+  - Wall-clock: **`0.00 s`** (`7,245,058` CPU cycles, `16,247,979` instructions
+    retired).
+  - Peak RSS: **`1.36 MiB`** (`1,425,408` bytes); peak memory footprint:
+    **`1.05 MiB`**.

@@ -161,11 +161,69 @@ def main() -> int:
         r = run([str(CARGO_ANNEAL), "skill", "--example", "--profile", "v2"])
         assert_eq(r.returncode, 0, "skill --example failed")
 
-        # 7. `anneal-audit` monotonic TCB & pure-IR boundary audit
+        # 7. Path-sensitive SwitchInt branch refinement (no manual preconditions!)
+        cfg_dir = tmp / "cfg_branch"
+        cfg_dir.mkdir()
+        (cfg_dir / "lib.rs").write_text(
+            "pub fn guarded_div(a: u64, b: u64) -> u64 {\n"
+            "    if b == 0 { 0 } else { a / b }\n"
+            "}\n"
+            "pub unsafe fn guarded_slice(s: &[u64], idx: usize) -> u64 {\n"
+            "    if idx < s.len() { *s.get_unchecked(idx) } else { 0 }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (cfg_dir / "Spec.lean").write_text("-- UB-freedom via CFG branch guards\n", encoding="utf-8")
+        req_cfg = {
+            "schema_version": 1,
+            "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "cfgb", "source_files": ["lib.rs"]},
+            "scope": {"kind": "crate"},
+            "proof": {"source_root": ".", "sources": [{"module": "Spec", "path": "Spec.lean", "role": "specification"}]},
+        }
+        (cfg_dir / "request.json").write_text(json.dumps(req_cfg), encoding="utf-8")
+        art_cfg = tmp / "cfg_artifacts"
+        r = run([
+            str(CARGO_ANNEAL), "verify",
+            "--request", str(cfg_dir / "request.json"),
+            "--artifacts", str(art_cfg),
+            "--replay",
+        ])
+        assert_eq(r.returncode, 0, f"SwitchInt CFG + --replay failed: {r.stdout}\n{r.stderr}")
+
+        # 8. Out-of-process Ring-0 replay rejects tampered `.ifcert` rule_id!
+        cert_file = art_cfg / "guarded_div.ifcert"
+        assert cert_file.is_file(), "expected exported .ifcert artifact"
+        tampered = bytearray(cert_file.read_bytes())
+        tampered[-24] ^= 0xFF  # corrupt rule_id of final proof step
+        tampered_path = tmp / "tampered.ifcert"
+        tampered_path.write_bytes(bytes(tampered))
+        replay_bin = REPO_ROOT / "build" / "bin" / "ironflare-replay"
+        r_tamp = run([str(replay_bin), str(tampered_path)])
+        assert r_tamp.returncode != 0, "ironflare-replay MUST reject tampered certificate!"
+
+        # 9. `proof.spec_closure` (`spec-surface.golden.json`) valid & fail-closed refutation check
+        sc_ok = cfg_dir / "spec-surface.golden.json"
+        sc_ok.write_text(json.dumps({"refutations": [], "warnings": []}), encoding="utf-8")
+        req_sc = dict(req_cfg)
+        req_sc["proof"] = {
+            "source_root": ".",
+            "sources": [{"module": "Spec", "path": "Spec.lean", "role": "specification"}],
+            "spec_closure": "spec-surface.golden.json",
+        }
+        (cfg_dir / "req_sc.json").write_text(json.dumps(req_sc), encoding="utf-8")
+        r = run([str(CARGO_ANNEAL), "verify", "--request", str(cfg_dir / "req_sc.json"), "--format", "json"])
+        assert_eq(r.returncode, 0, f"valid spec_closure failed: {r.stdout}\n{r.stderr}")
+        assert json.loads(r.stdout)["spec_closure_sha256"] is not None, "spec_closure_sha256 missing"
+
+        sc_ok.write_text(json.dumps({"refutations": ["counterexample_1"], "warnings": []}), encoding="utf-8")
+        r = run([str(CARGO_ANNEAL), "verify", "--request", str(cfg_dir / "req_sc.json")])
+        assert_eq(r.returncode, 1, "non-empty spec_closure refutations MUST fail closed!")
+
+        # 10. `anneal-audit` monotonic TCB & pure-IR boundary audit
         r = run([str(ANNEAL_AUDIT)])
         assert_eq(r.returncode, 0, f"anneal-audit failed: {r.stdout}\n{r.stderr}")
 
-    print("[test] PASS: test_cli_parity (all 12 drop-in google/anneal compatibility & audit checks passed)")
+    print("[test] PASS: test_cli_parity (all 16 drop-in google/anneal, CFG, replay & spec-closure checks passed)")
     return 0
 
 

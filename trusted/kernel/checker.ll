@@ -160,6 +160,8 @@ dispatch:
     i32 13, label %r_shift_const
     i32 14, label %r_no_overflow_const
     i32 15, label %r_ptr_safe
+    i32 16, label %r_interval_subsume
+    i32 17, label %r_loop_invariant
   ]
 
 ; RULE 1: ASSUME — conclusion must appear in caller-supplied trusted assumptions.
@@ -583,6 +585,66 @@ r_ps_check:
   %ps_e = and i1 %ps_c, %al_ok
   %ps_ok = and i1 %ps_d, %ps_e
   br i1 %ps_ok, label %step_ok, label %err_mismatch
+
+; RULE 16: INTERVAL_SUBSUME — from prem0: OP_INTERVAL(x, [lo1, hi1]),
+;          derive OP_INTERVAL(x, [lo2, hi2]) iff lo2 <=u lo1 && hi1 <=u hi2.
+;          Bounds are packed in OP_CONST rhs: lhs=lo32, rhs=hi32.
+r_interval_subsume:
+  %is_p = call i32 @get_prem_concl(ptr %steps, i32 %prem0, i32 %i)
+  %is_v = icmp sge i32 %is_p, 0
+  br i1 %is_v, label %r_is_check, label %err_prem
+r_is_check:
+  %is_pop = call i8  @if_term_op(i32 %is_p)
+  %is_cop = call i8  @if_term_op(i32 %concl)
+  %is_px  = call i32 @if_term_lhs(i32 %is_p)
+  %is_cx  = call i32 @if_term_lhs(i32 %concl)
+  %is_pb  = call i32 @if_term_rhs(i32 %is_p)
+  %is_cb  = call i32 @if_term_rhs(i32 %concl)
+  %is_pbo = call i8  @if_term_op(i32 %is_pb)
+  %is_cbo = call i8  @if_term_op(i32 %is_cb)
+  %lo1    = call i32 @if_term_lhs(i32 %is_pb)
+  %hi1    = call i32 @if_term_rhs(i32 %is_pb)
+  %lo2    = call i32 @if_term_lhs(i32 %is_cb)
+  %hi2    = call i32 @if_term_rhs(i32 %is_cb)
+  %is_1   = icmp eq i8 %is_pop, 42
+  %is_2   = icmp eq i8 %is_cop, 42
+  %is_3   = icmp eq i32 %is_px, %is_cx
+  %is_4   = icmp eq i8 %is_pbo, 1
+  %is_5   = icmp eq i8 %is_cbo, 1
+  %is_6   = icmp ule i32 %lo2, %lo1
+  %is_7   = icmp ule i32 %hi1, %hi2
+  %is_8   = icmp ule i32 %lo1, %hi1
+  %is_a   = and i1 %is_1, %is_2
+  %is_b   = and i1 %is_3, %is_4
+  %is_c   = and i1 %is_5, %is_6
+  %is_d   = and i1 %is_7, %is_8
+  %is_ab  = and i1 %is_a, %is_b
+  %is_cd  = and i1 %is_c, %is_d
+  %is_ok  = and i1 %is_ab, %is_cd
+  br i1 %is_ok, label %step_ok, label %err_arith
+
+; RULE 17: LOOP_INVARIANT — induction discharge:
+;          from prem0: Inv (base case established) and prem1: OP_IMPLIES(Inv, Inv) (inductive step),
+;          derive Inv (conclusion == prem0_concl).
+r_loop_invariant:
+  %li_p0 = call i32 @get_prem_concl(ptr %steps, i32 %prem0, i32 %i)
+  %li_p1 = call i32 @get_prem_concl(ptr %steps, i32 %prem1, i32 %i)
+  %li_v0 = icmp sge i32 %li_p0, 0
+  %li_v1 = icmp sge i32 %li_p1, 0
+  %li_vv = and i1 %li_v0, %li_v1
+  br i1 %li_vv, label %r_li_check, label %err_prem
+r_li_check:
+  %li_op1 = call i8  @if_term_op(i32 %li_p1)
+  %li_ant = call i32 @if_term_lhs(i32 %li_p1)
+  %li_cns = call i32 @if_term_rhs(i32 %li_p1)
+  %li_1   = icmp eq i8 %li_op1, 41
+  %li_2   = icmp eq i32 %li_ant, %li_p0
+  %li_3   = icmp eq i32 %li_cns, %li_p0
+  %li_4   = icmp eq i32 %concl, %li_p0
+  %li_a   = and i1 %li_1, %li_2
+  %li_b   = and i1 %li_3, %li_4
+  %li_ok  = and i1 %li_a, %li_b
+  br i1 %li_ok, label %step_ok, label %err_mismatch
 
 step_ok:
   %i_next = add nuw nsw i32 %i, 1

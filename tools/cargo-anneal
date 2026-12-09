@@ -135,6 +135,40 @@ def find_core_binary() -> Path:
     )
 
 
+def find_replay_binary() -> Optional[Path]:
+    c = REPO_ROOT / "build" / "bin" / "ironflare-replay"
+    return c if c.is_file() else None
+
+
+def load_strict_json(path: Path) -> Dict[str, Any]:
+    def no_dups(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key `{k}` in {path.name}")
+            out[k] = v
+        return out
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_dups)
+
+
+def validate_spec_closure(sc_path: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Validate Anneal-style `spec-surface.golden.json` (fail-closed on refutations or fatal warnings)."""
+    if not sc_path.is_file() or sc_path.is_symlink():
+        return None, f"spec_closure missing or symlinked: {sc_path}"
+    try:
+        data = load_strict_json(sc_path)
+    except Exception as exc:
+        return None, f"invalid spec_closure JSON: {exc}"
+    if data.get("refutations"):
+        return None, f"spec_closure contains non-empty refutations: {data['refutations']}"
+    fatal_warnings = {"unsatisfiable_safety", "vacuity_check_truncated"}
+    for w in data.get("warnings", []):
+        wname = w if isinstance(w, str) else w.get("kind", "")
+        if wname in fatal_warnings:
+            return None, f"spec_closure contains fatal envelope warning `{wname}`"
+    return sha256_file(sc_path), None
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     core_bin = find_core_binary()
@@ -231,10 +265,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
     spec_closure_sha256: Optional[str] = None
     if proof_cfg.get("spec_closure"):
         sc_path = (proof_root / proof_cfg["spec_closure"]).resolve()
-        if not sc_path.is_file():
-            print(f"[UNSUPPORTED] spec_closure not found: {sc_path}", file=sys.stderr)
-            return 2
-        spec_closure_sha256 = sha256_file(sc_path)
+        sc_sha, sc_err = validate_spec_closure(sc_path)
+        if sc_err:
+            print(f"[FAIL] {sc_err}", file=sys.stderr)
+            return 1
+        spec_closure_sha256 = sc_sha
 
     # Stage 1: Mechanical rustc MIR capture (fails closed on compiler error)
     overflow_checks = args.overflow_checks if args.overflow_checks is not None else True
@@ -291,7 +326,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if artifacts_dir:
             (artifacts_dir / f"{tname.replace('::', '_')}.ifmr").write_bytes(ifmr)
 
-        st, steps, nodes, rcpt_hex = mir_ext.run_ironflare_core(ifmr, core_bin)
+        cert_path = (artifacts_dir / f"{tname.replace('::', '_')}.ifcert") if artifacts_dir else None
+        replay_bin = find_replay_binary() if args.replay else None
+        st, steps, nodes, rcpt_hex = mir_ext.run_ironflare_core(
+            ifmr, core_bin, cert_out=cert_path, replay_bin=replay_bin
+        )
         total_steps += steps
         total_nodes += nodes
         total_insts += len(cf.insts)
@@ -511,6 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--format", choices=["human", "json"], default="human")
     pv.add_argument("--artifacts", help="Directory to retain captured MIR and receipts")
     pv.add_argument("--overwrite-artifacts", action="store_true")
+    pv.add_argument("--replay", action="store_true", help="Out-of-process Ring-0 proof replay via ironflare-replay")
     pv.add_argument("--allow-unsandboxed-elaboration", action="store_true")
 
     # init

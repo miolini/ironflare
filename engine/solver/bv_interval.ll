@@ -20,13 +20,21 @@
 %struct.MirPrecond = type { i32, i32, i32, i32, i64, i64 }
 %struct.MirInst    = type { i32, i32, i32, i32, i32, i32, i64 }
 %struct.ProofStep  = type { i32, i32, i32, i32, i32, i32 }
+%struct.CertHdr    = type { i32, i32, i32, i32, i32, i32 }
+%struct.CertTerm   = type { i8, i8, i16, i32, i32 }
 
 ; Ring-0 & Ring-1 imports
 declare i32  @if_mir_validate(ptr nocapture readonly, i64)
 declare void @if_arena_reset()
 declare i32  @if_arena_count()
 declare i32  @if_term_intern(i8, i8, i16, i32, i32)
+declare i8   @if_term_op(i32)
+declare i8   @if_term_bits(i32)
+declare i16  @if_term_flags(i32)
+declare i32  @if_term_lhs(i32)
+declare i32  @if_term_rhs(i32)
 declare i32  @if_check_proof(ptr, i32, ptr, i32, i32, ptr)
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) #2
 
 ; Ring-0 MLIR semantics imports
 declare { i64, i32 } @if_mir_v1_eval_binop(i32, i64, i64, i32, i32, i32)
@@ -611,6 +619,17 @@ si_store_c:
 si_done:
   store i64 0, ptr %p_dlo, align 8
   store i64 -1, ptr %p_dhi, align 8
+  %p_dpv = getelementptr inbounds [4096 x i8],  ptr @loc_ptr_valid, i64 0, i64 %d64
+  %p_dpa = getelementptr inbounds [4096 x i32], ptr @loc_ptr_align, i64 0, i64 %d64
+  store i8 1, ptr %p_dpv, align 1
+  %si_al = trunc i64 %imm to i32
+  store i32 %si_al, ptr %p_dpa, align 4
+  %t_si_d = load i32, ptr %p_dtm, align 4
+  %t_si_r0 = load i32, ptr @loc_term, align 4
+  %t_si_ne = call i32 @if_term_intern(i8 21, i8 1, i16 0, i32 %t_si_d, i32 %c_zero)
+  %t_si_0l = call i32 @if_term_intern(i8 22, i8 1, i16 0, i32 %c_zero, i32 %t_si_r0)
+  call void @add_assumption(i32 %t_si_ne)
+  call void @add_assumption(i32 %t_si_0l)
   br label %inst_cont
 
 op_ptr_deref:
@@ -742,5 +761,93 @@ ret_unsup:
   ret i32 4
 }
 
+; Export last verified proof certificate into compact flat .ifcert binary format
+; for independent out-of-process Ring-0 replay (`build/bin/ironflare-replay`).
+; Returns total bytes written, or 0 if buffer too small / empty proof.
+define i64 @if_export_cert(ptr nocapture writeonly %out_buf, i64 %cap) #1 {
+entry:
+  %nt = call i32 @if_arena_count()
+  %na = load i32, ptr @assump_len, align 64
+  %ns = load i32, ptr @proof_len, align 64
+  %no_steps = icmp sle i32 %ns, 0
+  br i1 %no_steps, label %fail, label %calc_sz
+
+calc_sz:
+  %nt64 = zext i32 %nt to i64
+  %na64 = zext i32 %na to i64
+  %ns64 = zext i32 %ns to i64
+  %t_sz = mul nuw i64 %nt64, 12
+  %a_sz = mul nuw i64 %na64, 4
+  %s_sz = mul nuw i64 %ns64, 24
+  %o_a  = add nuw i64 24, %t_sz
+  %o_s  = add nuw i64 %o_a, %a_sz
+  %tot  = add nuw i64 %o_s, %s_sz
+  %fit  = icmp ule i64 %tot, %cap
+  br i1 %fit, label %write_hdr, label %fail
+
+write_hdr:
+  %last_i = sub i32 %ns, 1
+  %last_i64 = zext i32 %last_i to i64
+  %p_goal = getelementptr inbounds [65536 x %struct.ProofStep], ptr @proof_buf, i64 0, i64 %last_i64, i32 1
+  %goal = load i32, ptr %p_goal, align 4
+
+  %h0 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 0
+  %h1 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 1
+  %h2 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 2
+  %h3 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 3
+  %h4 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 4
+  %h5 = getelementptr inbounds %struct.CertHdr, ptr %out_buf, i64 0, i32 5
+  store i32 1414677321, ptr %h0, align 4 ; "ICRT"
+  store i32 1,          ptr %h1, align 4
+  store i32 %nt,        ptr %h2, align 4
+  store i32 %na,        ptr %h3, align 4
+  store i32 %ns,        ptr %h4, align 4
+  store i32 %goal,      ptr %h5, align 4
+
+  %t_base = getelementptr inbounds i8, ptr %out_buf, i64 24
+  %has_t  = icmp ne i32 %nt, 0
+  br i1 %has_t, label %t_loop, label %copy_rest
+
+t_loop:
+  %ti = phi i32 [ 0, %write_hdr ], [ %ti_next, %t_loop ]
+  %tidx = zext i32 %ti to i64
+  %op    = call i8  @if_term_op(i32 %ti)
+  %bits  = call i8  @if_term_bits(i32 %ti)
+  %flags = call i16 @if_term_flags(i32 %ti)
+  %lhs   = call i32 @if_term_lhs(i32 %ti)
+  %rhs   = call i32 @if_term_rhs(i32 %ti)
+  %pf0 = getelementptr inbounds %struct.CertTerm, ptr %t_base, i64 %tidx, i32 0
+  %pf1 = getelementptr inbounds %struct.CertTerm, ptr %t_base, i64 %tidx, i32 1
+  %pf2 = getelementptr inbounds %struct.CertTerm, ptr %t_base, i64 %tidx, i32 2
+  %pf3 = getelementptr inbounds %struct.CertTerm, ptr %t_base, i64 %tidx, i32 3
+  %pf4 = getelementptr inbounds %struct.CertTerm, ptr %t_base, i64 %tidx, i32 4
+  store i8  %op,    ptr %pf0, align 1
+  store i8  %bits,  ptr %pf1, align 1
+  store i16 %flags, ptr %pf2, align 2
+  store i32 %lhs,   ptr %pf3, align 4
+  store i32 %rhs,   ptr %pf4, align 4
+  %ti_next = add nuw nsw i32 %ti, 1
+  %t_done  = icmp eq i32 %ti_next, %nt
+  br i1 %t_done, label %copy_rest, label %t_loop
+
+copy_rest:
+  %a_dst = getelementptr inbounds i8, ptr %out_buf, i64 %o_a
+  %has_a = icmp ne i64 %a_sz, 0
+  br i1 %has_a, label %do_copy_a, label %copy_s
+
+do_copy_a:
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %a_dst, ptr align 4 @assump_buf, i64 %a_sz, i1 false)
+  br label %copy_s
+
+copy_s:
+  %s_dst = getelementptr inbounds i8, ptr %out_buf, i64 %o_s
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %s_dst, ptr align 4 @proof_buf, i64 %s_sz, i1 false)
+  ret i64 %tot
+
+fail:
+  ret i64 0
+}
+
 attributes #0 = { nocallback nofree nounwind willreturn memory(argmem: write) }
 attributes #1 = { nounwind }
+attributes #2 = { nocallback nofree nounwind willreturn memory(argmem: readwrite) }

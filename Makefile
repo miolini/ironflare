@@ -13,6 +13,7 @@ CLANG          := $(LLVM_BIN)/clang
 MLIR_LOWER_FLAGS := \
 	--convert-scf-to-cf \
 	--convert-cf-to-llvm \
+	--convert-vector-to-llvm \
 	--convert-arith-to-llvm \
 	--convert-func-to-llvm \
 	--finalize-memref-to-llvm \
@@ -43,7 +44,13 @@ CORE_OBJS := \
 
 all: verify core audit test
 
-core: $(BIN_DIR)/ironflare-core
+core: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay
+
+$(BIN_DIR)/ironflare-replay: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/checker.o $(OBJ_DIR)/replay_main.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
+$(BIN_DIR)/test_simd_vcgen: $(OBJ_DIR)/simd_interval.o $(OBJ_DIR)/test_simd_vcgen.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
 
 audit:
 	@./tools/anneal-audit
@@ -110,7 +117,7 @@ $(BIN_DIR)/test_semantics: $(OBJ_DIR)/mir_v1.o $(OBJ_DIR)/mir_v2.o $(OBJ_DIR)/te
 $(BIN_DIR)/test_pipeline: $(CORE_OBJS) $(OBJ_DIR)/test_pipeline.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
-test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics $(BIN_DIR)/test_pipeline
+test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics $(BIN_DIR)/test_pipeline $(BIN_DIR)/test_simd_vcgen
 	@echo "[test] Running Ring-0 arena unit & stress test..."
 	@$(BIN_DIR)/test_arena
 	@echo "[test] PASS: test_arena"
@@ -123,6 +130,9 @@ test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(B
 	@echo "[test] Running Ring-0 MLIR Profile v1 & v2 semantics test..."
 	@$(BIN_DIR)/test_semantics
 	@echo "[test] PASS: test_semantics"
+	@echo "[test] Running MLIR SIMD <4 x i64> batch interval VCGen & 1M-op test..."
+	@$(BIN_DIR)/test_simd_vcgen
+	@echo "[test] PASS: test_simd_vcgen"
 	@echo "[test] Running End-to-End Pipeline & 10k-op MIR verification test..."
 	@$(BIN_DIR)/test_pipeline
 	@echo "[test] PASS: test_pipeline"

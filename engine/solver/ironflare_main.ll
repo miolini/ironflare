@@ -9,11 +9,14 @@
 
 declare i32  @open(ptr nocapture readonly, i32, ...)
 declare i64  @read(i32, ptr nocapture, i64)
+declare i64  @write(i32, ptr nocapture readonly, i64)
 declare i32  @close(i32)
 declare i32  @printf(ptr nocapture readonly, ...)
 declare i32  @if_verify_mir_buffer(ptr, i64, ptr, ptr, ptr)
+declare i64  @if_export_cert(ptr, i64)
 
-@file_buf = internal global [2200000 x i8] zeroinitializer, align 64
+@file_buf  = internal global [2200000 x i8] zeroinitializer, align 64
+@cert_out  = internal global [2400000 x i8] zeroinitializer, align 64
 @hex_chars = private unnamed_addr constant [17 x i8] c"0123456789abcdef\00"
 @fmt_out   = private unnamed_addr constant [42 x i8] c"STATUS=%d STEPS=%d NODES=%d RECEIPT=%s\0A\00\00\00"
 @fmt_usage = private unnamed_addr constant [32 x i8] c"usage: ironflare-core <ifmr>\0A\00\00\00"
@@ -58,10 +61,31 @@ close_file:
   %nodes = alloca i32, align 4
 
   %st = call i32 @if_verify_mir_buffer(ptr @file_buf, i64 %total, ptr %rcpt, ptr %steps, ptr %nodes)
+  %want_cert = icmp sge i32 %argc, 3
+  %st_ok = icmp eq i32 %st, 0
+  %do_cert = and i1 %want_cert, %st_ok
+  br i1 %do_cert, label %export_cert, label %hex_loop
+
+export_cert:
+  %clen = call i64 @if_export_cert(ptr @cert_out, i64 2400000)
+  %has_c = icmp ugt i64 %clen, 0
+  br i1 %has_c, label %write_cert_f, label %hex_loop
+
+write_cert_f:
+  %p_arg2 = getelementptr inbounds ptr, ptr %argv, i64 2
+  %cpath  = load ptr, ptr %p_arg2, align 8
+  ; O_WRONLY|O_CREAT|O_TRUNC on macOS = 0x0601 (1537), mode 0644 (420)
+  %cfd = call i32 (ptr, i32, ...) @open(ptr %cpath, i32 1537, i32 420)
+  %cfd_ok = icmp sge i32 %cfd, 0
+  br i1 %cfd_ok, label %do_write_cert, label %hex_loop
+
+do_write_cert:
+  %nw = call i64 @write(i32 %cfd, ptr @cert_out, i64 %clen)
+  %ccl = call i32 @close(i32 %cfd)
   br label %hex_loop
 
 hex_loop:
-  %i = phi i64 [ 0, %close_file ], [ %i_next, %hex_loop ]
+  %i = phi i64 [ 0, %close_file ], [ 0, %export_cert ], [ 0, %write_cert_f ], [ 0, %do_write_cert ], [ %i_next, %hex_loop ]
   %bp = getelementptr inbounds [32 x i8], ptr %rcpt, i64 0, i64 %i
   %bv = load i8, ptr %bp, align 1
   %b32 = zext i8 %bv to i64

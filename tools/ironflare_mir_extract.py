@@ -201,12 +201,50 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
             cf.unsupported_reason = "inline assembly is outside the Rust Abstract Machine"
             cf.has_unsafe = True
 
+        # Track comparison definitions & slice-length aliases for SwitchInt branch refinement
+        cmp_defs: Dict[int, Tuple[str, int, Optional[int], Optional[int]]] = {}
+        slice_len_alias: Dict[int, int] = {}
+        bb_guards: Dict[str, List[MirInst]] = {}
+        cur_bb: Optional[str] = None
+
         # Parse statements and terminators in order
-        pending_temp_vals: Dict[int, int] = {}
         const_temp_idx = max_local + 1
         for line in body.splitlines():
             s = line.strip()
             if not s or s.startswith("//") or s.startswith("let ") or s.startswith("debug ") or s.startswith("Storage"):
+                continue
+
+            # Track basic block headers (`bb0: {`, `bb1: {`, ...)
+            bb_m = re.match(r"^(bb\d+)(?:\s*\([^)]*\))?\s*:\s*\{", s)
+            if bb_m:
+                cur_bb = bb_m.group(1)
+                if cur_bb in bb_guards:
+                    cf.insts.extend(bb_guards[cur_bb])
+                continue
+
+            # Path-sensitive SwitchInt branch refinement:
+            # `switchInt(move _3) -> [0: bb2, otherwise: bb1];`
+            sw_m = re.match(
+                r"switchInt\((?:move|copy)\s+_(\d+)\)\s*->\s*\[0:\s*(bb\d+),\s*otherwise:\s*(bb\d+)\]",
+                s,
+            )
+            if sw_m:
+                cond_id, false_bb, true_bb = int(sw_m.group(1)), sw_m.group(2), sw_m.group(3)
+                if cond_id in cmp_defs:
+                    cop, clhs, crhs_loc, crhs_const = cmp_defs[cond_id]
+                    if cop == "Eq" and crhs_const == 0:
+                        bb_guards.setdefault(false_bb, []).append(
+                            MirInst(MIR_ASSUME_NE_ZERO, dst=0, lhs=clhs, rhs=0, bits=64)
+                        )
+                    elif cop == "Ne" and crhs_const == 0:
+                        bb_guards.setdefault(true_bb, []).append(
+                            MirInst(MIR_ASSUME_NE_ZERO, dst=0, lhs=clhs, rhs=0, bits=64)
+                        )
+                    elif cop == "Lt" and crhs_loc is not None:
+                        target_rhs = slice_len_alias.get(crhs_loc, crhs_loc)
+                        bb_guards.setdefault(true_bb, []).append(
+                            MirInst(MIR_ASSUME_LT, dst=0, lhs=clhs, rhs=target_rhs, bits=64)
+                        )
                 continue
 
             # Detect unsafe operations
@@ -238,6 +276,11 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                         return tid
                     return 0
 
+                if "slice" in callee and callee.endswith("::len") and len(args_raw) >= 1:
+                    sl_id = parse_local_id(args_raw[0])
+                    if sl_id is not None:
+                        slice_len_alias[dst] = sl_id
+                    continue
                 if "unchecked_div_exact" in callee and len(args_raw) >= 2:
                     a0, a1 = resolve_arg(args_raw[0]), resolve_arg(args_raw[1])
                     cf.insts.append(MirInst(MIR_UNCHECKED_DIV_EXACT, dst=dst, lhs=a0, rhs=a1, bits=bits))
@@ -312,13 +355,26 @@ def parse_mir_functions(mir_text: str) -> Dict[str, CapturedFunction]:
                 cf.insts.append(MirInst(MIR_SLICE_INDEX, dst=dst, lhs=ix_l, rhs=sl_l, bits=64, imm=bits // 8))
                 continue
 
+            # PtrMetadata / Len of slice: `_dst = PtrMetadata(copy _slice)` or `Len((*_slice))`
+            len_m = re.match(r"(?:PtrMetadata|Len)\((?:(?:move|copy)\s+)?(?:\(\*)?_(\d+)\)?\)", rhs_expr)
+            if len_m:
+                slice_len_alias[dst] = int(len_m.group(1))
+                continue
+
             # Binary ops: `Add(copy _1, const 1_u64)` or `AddWithOverflow(...)`
             bin_m = re.match(
-                r"(AddWithOverflow|SubWithOverflow|MulWithOverflow|Add|Sub|Mul|Div|Rem|Shl|Shr|Lt|Ne)\(([^,]+),\s*([^)]+)\)",
+                r"(AddWithOverflow|SubWithOverflow|MulWithOverflow|Add|Sub|Mul|Div|Rem|Shl|Shr|Lt|Ne|Eq)\(([^,]+),\s*([^)]+)\)",
                 rhs_expr,
             )
             if bin_m:
                 bop, a_str, b_str = bin_m.group(1), bin_m.group(2).strip(), bin_m.group(3).strip()
+                if bop in ("Eq", "Ne", "Lt"):
+                    la_raw = parse_local_id(a_str)
+                    lb_raw = parse_local_id(b_str)
+                    cb_raw = parse_const_int(b_str)
+                    if la_raw is not None:
+                        cmp_defs[dst] = (bop, la_raw, lb_raw, cb_raw)
+                    continue
 
                 def resolve_op(op_s: str) -> int:
                     nonlocal const_temp_idx
@@ -438,20 +494,49 @@ def encode_ifmr(cf: CapturedFunction, overflow_checks: bool = True, profile_over
     return hdr + spec + pre_bytes + inst_bytes
 
 
-def run_ironflare_core(ifmr_bytes: bytes, core_bin: Path) -> Tuple[int, int, int, str]:
-    """Execute the compiled pure LLVM IR + MLIR `ironflare-core` binary on an IFMR buffer."""
+def run_ironflare_core(
+    ifmr_bytes: bytes,
+    core_bin: Path,
+    cert_out: Optional[Path] = None,
+    replay_bin: Optional[Path] = None,
+) -> Tuple[int, int, int, str]:
+    """Execute the compiled pure LLVM IR + MLIR `ironflare-core` binary on an IFMR buffer.
+
+    If `replay_bin` is supplied, exports the `.ifcert` proof certificate and independently
+    replays it out-of-process through the Ring-0-only `ironflare-replay` kernel, failing
+    closed if the replayed receipt digest does not match byte-for-byte.
+    """
     with tempfile.NamedTemporaryFile(prefix="ironflare-", suffix=".ifmr", delete=False) as tf:
         tf.write(ifmr_bytes)
         tmp_path = Path(tf.name)
+    tmp_cert: Optional[Path] = None
+    if replay_bin and cert_out is None:
+        with tempfile.NamedTemporaryFile(prefix="ironflare-", suffix=".ifcert", delete=False) as cf:
+            tmp_cert = Path(cf.name)
+        effective_cert = tmp_cert
+    else:
+        effective_cert = cert_out
+
     try:
-        proc = subprocess.run([str(core_bin), str(tmp_path)], capture_output=True, text=True)
+        cmd = [str(core_bin), str(tmp_path)]
+        if effective_cert is not None:
+            cmd.append(str(effective_cert))
+        proc = subprocess.run(cmd, capture_output=True, text=True)
         out = proc.stdout.strip()
         m = re.search(r"STATUS=(\d+)\s+STEPS=(\d+)\s+NODES=(\d+)\s+RECEIPT=([0-9a-f]{64})", out)
-        if m:
-            return int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
-        return proc.returncode if proc.returncode != 0 else 5, 0, 0, "0" * 64
+        if not m:
+            return proc.returncode if proc.returncode != 0 else 5, 0, 0, "0" * 64
+        st, steps, nodes, rcpt = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+        if st == 0 and replay_bin is not None and effective_cert is not None:
+            rproc = subprocess.run([str(replay_bin), str(effective_cert)], capture_output=True, text=True)
+            rm = re.search(r"REPLAY=OK\s+RECEIPT=([0-9a-f]{64})", rproc.stdout.strip())
+            if rproc.returncode != 0 or not rm or rm.group(1) != rcpt:
+                return 3, steps, nodes, "0" * 64
+        return st, steps, nodes, rcpt
     finally:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
+        for p in (tmp_path, tmp_cert):
+            if p is not None:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
