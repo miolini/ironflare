@@ -80,3 +80,45 @@ benchmarks against `google/anneal`.
   receipt emitter (`trusted/kernel/sha256.ll`) and $O(P)$ linear-time flat
   proof-certificate checker kernel (`trusted/kernel/checker.ll`) in pure LLVM
   IR, with NIST SHA-256 test vectors and soundness/tamper rejection tests.
+
+---
+
+## 2026-12-09 — Phase 1.2: Ring-0 SHA-256 Receipt Emitter & O(P) Proof Checker Kernel
+
+### Summary
+- Implemented `trusted/kernel/sha256.ll` in pure LLVM IR:
+  - FIPS 180-4 deterministic SHA-256 using `@llvm.fshr.i32` (hardware rotate)
+    and `@llvm.bswap.i32`/`i64`, zero heap allocation, zero external libs.
+- Implemented `trusted/kernel/checker.ll` in pure LLVM IR:
+  - $O(P)$ single-pass flat proof-certificate checker over 24-byte dense `i32`
+    steps (`%struct.ProofStep`), 15 Ring-0 deduction rules (assumptions,
+    reflexivity/symmetry/transitivity, Ring-0 constant evaluation, propositional
+    connectives, Modus Ponens, `unchecked_div_exact` safety, shift UB-freedom,
+    LLVM hardware-intrinsic overflow-freedom, Profile v2 slice bounds &
+    non-null/aligned pointer safety).
+  - Strictly fail-closed: rejects forged assumptions, forward/cyclic premise
+    references, out-of-bounds term handles, arithmetic UB, and goal mismatches;
+    zeroes receipt digest on any failure.
+  - Binds verified proof streams cryptographically via Ring-0 `@if_sha256`.
+- Added pure LLVM IR tests `tests/test_sha256.ll` (NIST CAVP vectors: empty,
+  `"abc"`, 56-byte two-block boundary) and `tests/test_checker.ll` (8 soundness
+  & tamper-rejection cases + 10,000-step linear proof throughput test).
+
+### Verification & Measured Benchmark Results
+- Command: `make verify && make test && make bench`
+- `llvm-as` + `opt -passes=verify`: **PASS** on all 6 `.ll` files.
+- `test_arena`, `test_sha256`, `test_checker`: **PASS** (exit code `0`).
+- `/usr/bin/time -l build/bin/test_checker` (8 soundness checks + 10,000-step
+  $O(P)$ proof verification + 240 KB SHA-256 receipt):
+  - Wall-clock: **`0.00 s`** real (`9,845,899` cycles elapsed, `23,150,954`
+    instructions retired).
+  - Peak RSS: **`2.17 MiB`** (`2,277,376` bytes); peak memory footprint:
+    **`1.83 MiB`** (`1,917,192` bytes).
+
+### Next Task
+- **Phase 2:** Implement Ring-0 canonical Rust MIR operational semantics in pure
+  MLIR: `trusted/semantics/mir_v1.mlir` (Profile v1 scalar arithmetic, checked/
+  wrapping/unchecked UB fault semantics, shifts, casts, comparisons) and
+  `trusted/semantics/mir_v2.mlir` (Profile v2 slices, arrays, bounds checks,
+  raw pointer alignment/provenance, and Tree Borrows permission model), lowered
+  via `mlir-opt` + `mlir-translate` and verified with pure IR unit tests.

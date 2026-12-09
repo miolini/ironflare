@@ -15,8 +15,9 @@ BIN_DIR   := $(BUILD_DIR)/bin
 OBJ_DIR   := $(BUILD_DIR)/obj
 
 KERNEL_LL := $(wildcard trusted/kernel/*.ll)
+IR_LL     := $(wildcard trusted/ir/*.ll)
 ENGINE_LL := $(wildcard engine/solver/*.ll)
-ALL_LL    := $(KERNEL_LL) $(ENGINE_LL) $(wildcard tests/*.ll)
+ALL_LL    := $(KERNEL_LL) $(IR_LL) $(ENGINE_LL) $(wildcard tests/*.ll)
 ALL_MLIR  := $(wildcard trusted/semantics/*.mlir trusted/ir/*.mlir engine/vcgen/*.mlir engine/passes/*.mlir)
 
 .PHONY: all verify verify-ll verify-mlir test bench clean
@@ -49,25 +50,39 @@ verify-mlir:
 		| "$(OPT)" -passes=verify -disable-output; \
 	done
 
-$(OBJ_DIR)/arena.o: trusted/kernel/arena.ll | $(OBJ_DIR)
-	"$(OPT)" -O3 $< -o $(OBJ_DIR)/arena.bc
-	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/arena.bc -o $@
+$(OBJ_DIR)/%.o: trusted/kernel/%.ll | $(OBJ_DIR)
+	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
 
-$(OBJ_DIR)/test_arena.o: tests/test_arena.ll | $(OBJ_DIR)
-	"$(OPT)" -O3 $< -o $(OBJ_DIR)/test_arena.bc
-	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/test_arena.bc -o $@
+$(OBJ_DIR)/%.o: tests/%.ll | $(OBJ_DIR)
+	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
 
 $(BIN_DIR)/test_arena: $(OBJ_DIR)/arena.o $(OBJ_DIR)/test_arena.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
-test: $(BIN_DIR)/test_arena
+$(BIN_DIR)/test_sha256: $(OBJ_DIR)/sha256.o $(OBJ_DIR)/test_sha256.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
+$(BIN_DIR)/test_checker: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/checker.o $(OBJ_DIR)/test_checker.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
+test: $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker
 	@echo "[test] Running Ring-0 arena unit & stress test..."
 	@$(BIN_DIR)/test_arena
 	@echo "[test] PASS: test_arena"
+	@echo "[test] Running Ring-0 SHA-256 NIST CAVP vector test..."
+	@$(BIN_DIR)/test_sha256
+	@echo "[test] PASS: test_sha256"
+	@echo "[test] Running Ring-0 O(P) proof checker soundness & 10k-step test..."
+	@$(BIN_DIR)/test_checker
+	@echo "[test] PASS: test_checker"
 
-bench: $(BIN_DIR)/test_arena
-	@echo "[bench] Measuring Ring-0 arena (65,536 inserts + 65,536 deduplicated lookups + overflow check):"
+bench: $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker
+	@echo "[bench] Ring-0 arena (65,536 inserts + 65,536 lookups + overflow):"
 	@/usr/bin/time -l $(BIN_DIR)/test_arena
+	@echo "[bench] Ring-0 checker (8 soundness checks + 10,000-step O(P) proof + SHA-256 receipt):"
+	@/usr/bin/time -l $(BIN_DIR)/test_checker
 
 clean:
 	rm -rf $(BUILD_DIR)
