@@ -94,11 +94,11 @@ ironflare/
 │   ├── semantics/          # Ring-0 pure MLIR: mir_v1.mlir & mir_v2.mlir (Tree Borrows + provenance)
 │   └── ir/                 # Ring-1 pure LLVM IR: mir_validate.ll (O(N) fail-closed validator)
 ├── engine/
-│   ├── vcgen/              # Pure MLIR: ssa_wp.mlir, signed_domain.mlir, simd_interval.mlir (<4xi64>)
-│   └── solver/             # Pure LLVM IR: bv_interval.ll, ironflare_main.ll (--batch + .ifcert)
-├── tests/                  # Native LLVM/MLIR unit tests, CLI parity (23 checks), rustc diff (14 checks)
+│   ├── vcgen/              # Pure MLIR: ssa_wp, signed_domain, tnum_domain, simd_interval (<4xi64>)
+│   └── solver/             # Pure LLVM IR: bv_interval, loop_fixpoint, ironflare_main (--batch + .ifcert)
+├── tests/                  # Native LLVM/MLIR unit tests (7 suites), CLI parity (23), rustc diff (17)
 ├── benchmarks/             # Scaling (bench_scaling.sh) & head-to-head vs Anneal (bench_vs_anneal.sh)
-└── tools/                  # Drop-in cargo-anneal CLI (bash/jq), mir_extract.awk, ifmr_pack.ll, anneal-audit
+└── tools/                  # Drop-in cargo-anneal CLI, mir_extract.awk, ifmr_pack.ll, receipt_emit.ll, anneal-audit
 ```
 
 ---

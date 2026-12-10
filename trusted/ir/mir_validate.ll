@@ -137,9 +137,9 @@ inst_loop:
   %irhs  = load i32, ptr %ip_rhs, align 4
   %ibits = load i32, ptr %ip_bits, align 4
 
-  ; Opcode allowlist: 1..21
+  ; Opcode allowlist: 1..26 (includes BitAnd/BitOr/BitXor=22..24, LoopHeader/Backedge=25..26)
   %op_lo = icmp sge i32 %iop, 1
-  %op_hi = icmp sle i32 %iop, 21
+  %op_hi = icmp sle i32 %iop, 26
   %op_ok = and i1 %op_lo, %op_hi
   br i1 %op_ok, label %chk_profile_gate, label %err_unsup
 

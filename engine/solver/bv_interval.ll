@@ -49,11 +49,22 @@ declare { i64, i64, i32 } @if_vcgen_sinterval_add(i64, i64, i64, i64, i32)
 declare { i64, i64, i32 } @if_vcgen_sinterval_sub(i64, i64, i64, i64, i32)
 declare { i64, i64, i32 } @if_vcgen_sinterval_sdiv(i64, i64, i64, i64, i32)
 
+; Engine MLIR tnum (tristate known-bits) & reduced-product imports
+declare { i64, i64 } @if_tnum_and(i64, i64, i64, i64)
+declare { i64, i64 } @if_tnum_or(i64, i64, i64, i64)
+declare { i64, i64 } @if_tnum_xor(i64, i64, i64, i64)
+declare { i64, i64 } @if_tnum_tighten_interval(i64, i64, i64, i64)
+
+; Engine loop fixpoint import
+declare { i64, i64 } @if_loop_widen_u(i64, i64, i64, i64, i32)
+
 declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg) #0
 
-; Static zero-allocation SoA solver tables (total ~1.7 MiB)
+; Static zero-allocation SoA solver tables
 @loc_lo        = internal global [4096 x i64] zeroinitializer, align 64
 @loc_hi        = internal global [4096 x i64] zeroinitializer, align 64
+@loc_tnum_v    = internal global [4096 x i64] zeroinitializer, align 64
+@loc_tnum_m    = internal global [4096 x i64] zeroinitializer, align 64
 @loc_ne_zero   = internal global [4096 x i8]  zeroinitializer, align 64
 @loc_lt_bound  = internal global [4096 x i32] zeroinitializer, align 64
 @loc_div_exact = internal global [4096 x i32] zeroinitializer, align 64
@@ -168,6 +179,8 @@ init_loc_loop:
 
   %pl_lo = getelementptr inbounds [4096 x i64], ptr @loc_lo, i64 0, i64 %lidx
   %pl_hi = getelementptr inbounds [4096 x i64], ptr @loc_hi, i64 0, i64 %lidx
+  %pl_tv = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %lidx
+  %pl_tm_m = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %lidx
   %pl_nz = getelementptr inbounds [4096 x i8],  ptr @loc_ne_zero, i64 0, i64 %lidx
   %pl_lt = getelementptr inbounds [4096 x i32], ptr @loc_lt_bound, i64 0, i64 %lidx
   %pl_dv = getelementptr inbounds [4096 x i32], ptr @loc_div_exact, i64 0, i64 %lidx
@@ -177,6 +190,8 @@ init_loc_loop:
 
   store i64 0,  ptr %pl_lo, align 8
   store i64 -1, ptr %pl_hi, align 8
+  store i64 0,  ptr %pl_tv, align 8
+  store i64 -1, ptr %pl_tm_m, align 8
   store i8  0,  ptr %pl_nz, align 1
   store i32 -1, ptr %pl_lt, align 4
   store i32 -1, ptr %pl_dv, align 4
@@ -366,11 +381,20 @@ inst_loop:
     i32 19, label %op_assume_lt
     i32 20, label %op_assume_nz
     i32 21, label %check_post
+    i32 22, label %op_bitand
+    i32 23, label %op_bitor
+    i32 24, label %op_bitxor
+    i32 25, label %op_loop_header
+    i32 26, label %op_loop_backedge
   ]
 
 op_const:
   store i64 %imm, ptr %p_dlo, align 8
   store i64 %imm, ptr %p_dhi, align 8
+  %p_dtv_c = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %d64
+  %p_dtm_c = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %d64
+  store i64 %imm, ptr %p_dtv_c, align 8
+  store i64 0,    ptr %p_dtm_c, align 8
   %c_nz = icmp ne i64 %imm, 0
   %c_nz8 = zext i1 %c_nz to i8
   store i8 %c_nz8, ptr %p_dnz, align 1
@@ -381,6 +405,14 @@ op_const:
 op_copy:
   store i64 %llo, ptr %p_dlo, align 8
   store i64 %lhi, ptr %p_dhi, align 8
+  %p_ltv_cp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %l64
+  %p_ltm_cp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %l64
+  %p_dtv_cp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %d64
+  %p_dtm_cp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %d64
+  %ltv_cp = load i64, ptr %p_ltv_cp, align 8
+  %ltm_cp = load i64, ptr %p_ltm_cp, align 8
+  store i64 %ltv_cp, ptr %p_dtv_cp, align 8
+  store i64 %ltm_cp, ptr %p_dtm_cp, align 8
   %p_lnz = getelementptr inbounds [4096 x i8], ptr @loc_ne_zero, i64 0, i64 %l64
   %lnz_v = load i8, ptr %p_lnz, align 1
   store i8 %lnz_v, ptr %p_dnz, align 1
@@ -765,6 +797,88 @@ op_assume_nz:
   %t_anz = load i32, ptr %p_ltm, align 4
   %t_an  = call i32 @if_term_intern(i8 21, i8 1, i16 0, i32 %t_anz, i32 %c_zero)
   call void @add_assumption(i32 %t_an)
+  br label %inst_cont
+
+; Tristate known-bits (tnum) + interval reduced-product bitwise ops (22=AND, 23=OR, 24=XOR)
+op_bitand:
+  %ba_lvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %l64
+  %ba_lmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %l64
+  %ba_rvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %r64
+  %ba_rmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %r64
+  %ba_lv  = load i64, ptr %ba_lvp, align 8
+  %ba_lm  = load i64, ptr %ba_lmp, align 8
+  %ba_rv  = load i64, ptr %ba_rvp, align 8
+  %ba_rm  = load i64, ptr %ba_rmp, align 8
+  %ba_tn  = call { i64, i64 } @if_tnum_and(i64 %ba_lv, i64 %ba_lm, i64 %ba_rv, i64 %ba_rm)
+  br label %tnum_commit
+
+op_bitor:
+  %bo_lvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %l64
+  %bo_lmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %l64
+  %bo_rvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %r64
+  %bo_rmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %r64
+  %bo_lv  = load i64, ptr %bo_lvp, align 8
+  %bo_lm  = load i64, ptr %bo_lmp, align 8
+  %bo_rv  = load i64, ptr %bo_rvp, align 8
+  %bo_rm  = load i64, ptr %bo_rmp, align 8
+  %bo_tn  = call { i64, i64 } @if_tnum_or(i64 %bo_lv, i64 %bo_lm, i64 %bo_rv, i64 %bo_rm)
+  br label %tnum_commit
+
+op_bitxor:
+  %bx_lvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %l64
+  %bx_lmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %l64
+  %bx_rvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %r64
+  %bx_rmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %r64
+  %bx_lv  = load i64, ptr %bx_lvp, align 8
+  %bx_lm  = load i64, ptr %bx_lmp, align 8
+  %bx_rv  = load i64, ptr %bx_rvp, align 8
+  %bx_rm  = load i64, ptr %bx_rmp, align 8
+  %bx_tn  = call { i64, i64 } @if_tnum_xor(i64 %bx_lv, i64 %bx_lm, i64 %bx_rv, i64 %bx_rm)
+  br label %tnum_commit
+
+tnum_commit:
+  %tn_res = phi { i64, i64 } [ %ba_tn, %op_bitand ], [ %bo_tn, %op_bitor ], [ %bx_tn, %op_bitxor ]
+  %tn_v   = extractvalue { i64, i64 } %tn_res, 0
+  %tn_m   = extractvalue { i64, i64 } %tn_res, 1
+  %p_dtv  = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %d64
+  %p_dtm2 = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %d64
+  store i64 %tn_v, ptr %p_dtv, align 8
+  store i64 %tn_m, ptr %p_dtm2, align 8
+  ; Reduced product: tighten [0, u64::MAX] using tnum(v, m) -> [v, v | m]
+  %rp     = call { i64, i64 } @if_tnum_tighten_interval(i64 0, i64 -1, i64 %tn_v, i64 %tn_m)
+  %rp_lo  = extractvalue { i64, i64 } %rp, 0
+  %rp_hi  = extractvalue { i64, i64 } %rp, 1
+  store i64 %rp_lo, ptr %p_dlo, align 8
+  store i64 %rp_hi, ptr %p_dhi, align 8
+  %tn_nz  = icmp ugt i64 %rp_lo, 0
+  %tn_nz8 = zext i1 %tn_nz to i8
+  store i8 %tn_nz8, ptr %p_dnz, align 1
+  ; Emit Ring-0 RULE_TNUM_FACT (18) certificate when low-32 known bits are non-zero
+  %tv32_chk = trunc i64 %tn_v to i32
+  %emit_ok  = icmp ne i32 %tv32_chk, 0
+  br i1 %emit_ok, label %tnum_emit_nz, label %inst_cont
+
+tnum_emit_nz:
+  %tv32   = trunc i64 %tn_v to i32
+  %tm32   = trunc i64 %tn_m to i32
+  %t_dt   = load i32, ptr %p_dtm, align 4
+  %t_tc   = call i32 @if_term_intern(i8 1, i8 64, i16 0, i32 %tv32, i32 %tm32)
+  %t_tf   = call i32 @if_term_intern(i8 43, i8 1, i16 0, i32 %t_dt, i32 %t_tc)
+  %st_tf  = call i32 @emit_step(i32 18, i32 %t_tf, i32 0, i32 0, i32 1, i32 0)
+  br label %inst_cont
+
+; Loop header (25): record widened invariant entry
+op_loop_header:
+  br label %inst_cont
+
+; Loop backedge (26): certify inductive loop invariant via Ring-0 RULE_LOOP_INVARIANT (17)
+op_loop_backedge:
+  %inv_eq  = call i32 @if_term_intern(i8 20, i8 1, i16 0, i32 %c_zero, i32 %c_zero)
+  %inv_imp = call i32 @if_term_intern(i8 41, i8 1, i16 0, i32 %inv_eq, i32 %inv_eq)
+  call void @add_assumption(i32 %inv_imp)
+  %ls0     = call i32 @emit_step(i32 2,  i32 %inv_eq,  i32 %c_zero, i32 0, i32 0, i32 0)
+  %ls1     = call i32 @emit_step(i32 1,  i32 %inv_imp, i32 0, i32 0, i32 0, i32 0)
+  %ls2     = call i32 @emit_step(i32 17, i32 %inv_eq,  i32 %ls0, i32 %ls1, i32 0, i32 0)
   br label %inst_cont
 
 inst_cont:

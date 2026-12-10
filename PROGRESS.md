@@ -500,3 +500,41 @@ Implemented the next top 3 architectural upgrades:
 - `tests/diff_rustc.sh`: **14/14 PASS**.
 - `benchmarks/bench_vs_anneal.sh`: **PASS** (`50,000` MIR ops in `0.00 s` /
   `6.56M` cycles, `3.69 MiB` Peak RSS).
+
+---
+
+## 2026-12-09 — Phase 9: Tristate Known-Bits (`tnum`) Domain, Loop Widening & Native Receipt v3 Emitter
+
+### Summary
+Implemented all 3 proposed high-impact features in pure MLIR & LLVM IR (zero Python):
+1. **Tristate Known-Bits (`tnum`) + Interval Reduced-Product Domain:**
+   - Implemented `engine/vcgen/tnum_domain.mlir` (`@if_tnum_and`, `@if_tnum_or`,
+     `@if_tnum_xor`, `@if_tnum_shl`, `@if_tnum_lshr`, `@if_tnum_add`,
+     `@if_tnum_tighten_interval`) in pure MLIR.
+   - Added Ring-0 `RULE_TNUM_FACT (18)` to `trusted/kernel/checker.ll` (checks
+     `val & mask == 0`, non-zero certification, and upper-bound certification).
+   - Wired parallel SoA `loc_tnum_v` / `loc_tnum_m` tables and `MIR_BITAND` /
+     `MIR_BITOR` / `MIR_BITXOR` into `trusted/ir/mir_validate.ll`,
+     `engine/solver/bv_interval.ll`, and `tools/mir_extract.awk`.
+2. **Automated Loop Widening & Inductive Invariant Certification:**
+   - Implemented `engine/solver/loop_fixpoint.ll` (`@if_loop_widen_u`,
+     `@if_loop_converged`) in pure LLVM IR.
+   - Added CFG back-edge detection (`MIR_LOOP_HEADER=25`, `MIR_LOOP_BACKEDGE=26`)
+     to `tools/mir_extract.awk` and `trusted/ir/mir_validate.ll`, discharging
+     loop invariants via Ring-0 `RULE_LOOP_INVARIANT (17)` in `bv_interval.ll`.
+3. **Native Pure-LLVM-IR Receipt Schema v3 Emitter & Ring-0 SHA-256 Utility:**
+   - Implemented `tools/receipt_emit.ll` (`build/bin/ironflare-receipt`, linked
+     directly with Ring-0 `sha256.o`) for zero-fork Ring-0 file hashing
+     (`--sha256-file`) and native Receipt Schema v3 JSON emission (`--emit`),
+     integrated directly into `tools/cargo-anneal`.
+
+### Verification & Measured Results
+- Command: `make clean && make all && bash benchmarks/bench_vs_anneal.sh`
+- `tools/anneal-audit`: **PASS** (`8 .ll, 6 .mlir`, monotonic Ring-0 intact,
+  zero Python).
+- All 7 native LLVM/MLIR unit test suites (including new `test_tnum_loop`): **PASS**.
+- `tests/test_cli_parity.sh`: **23/23 PASS**.
+- `tests/diff_rustc.sh`: **17/17 PASS** (added `tnum_div_nonzero`: `a / (b | 1)`,
+  `tnum_mask_bounds`: `(x & 7) + 100 in [100, 107]`, and `loop_while_safe`).
+- `benchmarks/bench_vs_anneal.sh`: `50,000` MIR ops in `0.00 s` (`6.29M` cycles,
+  `3.73 MiB` Peak RSS); end-to-end CLI `0.22 s` (down from `0.26 s`).

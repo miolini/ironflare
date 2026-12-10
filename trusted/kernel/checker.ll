@@ -162,6 +162,7 @@ dispatch:
     i32 15, label %r_ptr_safe
     i32 16, label %r_interval_subsume
     i32 17, label %r_loop_invariant
+    i32 18, label %r_tnum_fact
   ]
 
 ; RULE 1: ASSUME — conclusion must appear in caller-supplied trusted assumptions.
@@ -649,6 +650,38 @@ r_li_check:
   %li_b   = and i1 %li_3, %li_4
   %li_ok  = and i1 %li_a, %li_b
   br i1 %li_ok, label %step_ok, label %err_mismatch
+
+; RULE 18: TNUM_FACT — verifies tristate known-bits invariant (val & mask == 0)
+;          for OP_TNUM_FACT (op=43): lhs = target term, rhs = OP_CONST(lo=val32, hi=mask32).
+;          If arg0 == 1, also certifies val != 0 (guaranteed non-zero!).
+;          If arg0 == 2, also certifies (val | mask) <u arg1 (guaranteed upper bound!).
+r_tnum_fact:
+  %tf_op  = call i8  @if_term_op(i32 %concl)
+  %tf_is  = icmp eq i8 %tf_op, 43
+  br i1 %tf_is, label %r_tf_check, label %err_mismatch
+r_tf_check:
+  %tf_c   = call i32 @if_term_rhs(i32 %concl)
+  %tf_cop = call i8  @if_term_op(i32 %tf_c)
+  %tf_val = call i32 @if_term_lhs(i32 %tf_c)
+  %tf_msk = call i32 @if_term_rhs(i32 %tf_c)
+  %tf_is_c = icmp eq i8 %tf_cop, 1
+  %tf_disj = and i32 %tf_val, %tf_msk
+  %tf_inv  = icmp eq i32 %tf_disj, 0
+  %tf_base = and i1 %tf_is_c, %tf_inv
+  br i1 %tf_base, label %r_tf_mode, label %err_arith
+r_tf_mode:
+  %m_nz  = icmp eq i32 %arg0, 1
+  br i1 %m_nz, label %r_tf_nz, label %r_tf_chk2
+r_tf_nz:
+  %nz_ok = icmp ne i32 %tf_val, 0
+  br i1 %nz_ok, label %step_ok, label %err_arith
+r_tf_chk2:
+  %m_ub  = icmp eq i32 %arg0, 2
+  br i1 %m_ub, label %r_tf_ub, label %step_ok
+r_tf_ub:
+  %tf_max = or i32 %tf_val, %tf_msk
+  %ub_ok  = icmp ult i32 %tf_max, %arg1
+  br i1 %ub_ok, label %step_ok, label %err_arith
 
 step_ok:
   %i_next = add nuw nsw i32 %i, 1

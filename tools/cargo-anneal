@@ -7,11 +7,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE_BIN="${IRONFLARE_CORE:-$REPO_ROOT/build/bin/ironflare-core}"
 REPLAY_BIN="$REPO_ROOT/build/bin/ironflare-replay"
 PACK_BIN="$REPO_ROOT/build/bin/ifmr-pack"
+RECEIPT_BIN="$REPO_ROOT/build/bin/ironflare-receipt"
 AWK_SCRIPT="$REPO_ROOT/tools/mir_extract.awk"
 VERSION="0.2.0-ironflare"
 
 sha256_file() {
-  if command -v shasum >/dev/null 2>&1; then
+  if [ -x "$RECEIPT_BIN" ]; then
+    "$RECEIPT_BIN" --sha256-file "$1"
+  elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
   else
     sha256sum "$1" | awk '{print $1}'
@@ -577,28 +580,22 @@ cmd_verify() {
   [ "$overflow_checks" -eq 0 ] && ov_bool="false"
 
   local receipt_json
-  receipt_json="$(jq -n \
-    --arg ver "$VERSION" --arg verd "$verdict" --arg prof "v$max_prof" \
-    --arg cn "$crate_name" --arg cr "$crate_root_rel" --arg pm "$panic_mode" \
-    --argjson ov "$ov_bool" --argjson sc "$(jq '.scope' <<<"$req_json")" \
-    --argjson inp "$inputs_json" --arg pr "$combined_sha" --argjson scs "$spec_closure_sha" \
-    --argjson units "$units_json" --argjson mi "$total_insts" --argjson ps "$total_steps" --argjson an "$total_nodes" \
-    '{
-      schema_version: 3,
-      engine: "ironflare-llvm-mlir",
-      version: $ver,
-      verdict: $verd,
-      profile: $prof,
-      scope: $sc,
-      compilation: {crate_name: $cn, crate_root: $cr, overflow_checks: $ov, panic: $pm},
-      inputs_sha256: $inp,
-      proof_receipt_sha256: $pr,
-      spec_closure_sha256: $scs,
-      excluded_items: [],
-      assumptions: ["rustc host compilation outside Ring-0 kernel"],
-      units: $units,
-      metrics: {mir_insts: $mi, proof_steps: $ps, arena_nodes: $an}
-    }')"
+  if [ -x "$RECEIPT_BIN" ]; then
+    local scope_compact
+    scope_compact="$(jq -c '.scope' <<<"$req_json")"
+    receipt_json="$("$RECEIPT_BIN" --emit "$verdict" "v$max_prof" "$crate_name" "$crate_root_rel" \
+      "$panic_mode" "$ov_bool" "$combined_sha" "$spec_closure_sha" \
+      "$total_insts" "$total_steps" "$total_nodes" \
+      "$scope_compact" "$(jq -c '.' <<<"$inputs_json")" "$(jq -c '.' <<<"$units_json")")"
+  else
+    receipt_json="$(jq -n \
+      --arg ver "$VERSION" --arg verd "$verdict" --arg prof "v$max_prof" \
+      --arg cn "$crate_name" --arg cr "$crate_root_rel" --arg pm "$panic_mode" \
+      --argjson ov "$ov_bool" --argjson sc "$(jq '.scope' <<<"$req_json")" \
+      --argjson inp "$inputs_json" --arg pr "$combined_sha" --argjson scs "$spec_closure_sha" \
+      --argjson units "$units_json" --argjson mi "$total_insts" --argjson ps "$total_steps" --argjson an "$total_nodes" \
+      '{schema_version:3, engine:"ironflare-llvm-mlir", version:$ver, verdict:$verd, profile:$prof, scope:$sc, compilation:{crate_name:$cn, crate_root:$cr, overflow_checks:$ov, panic:$pm}, inputs_sha256:$inp, proof_receipt_sha256:$pr, spec_closure_sha256:$scs, excluded_items:[], assumptions:["rustc host compilation outside Ring-0 kernel"], units:$units, metrics:{mir_insts:$mi, proof_steps:$ps, arena_nodes:$an}}')"
+  fi
 
   [ -n "$receipt_out" ] && atomic_write "$receipt_out" "$receipt_json"
   [ -n "$artifacts_dir" ] && atomic_write "$artifacts_dir/result.json" "$receipt_json"

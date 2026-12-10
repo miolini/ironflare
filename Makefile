@@ -40,13 +40,15 @@ CORE_OBJS := \
 	$(OBJ_DIR)/mir_validate.o \
 	$(OBJ_DIR)/ssa_wp.o \
 	$(OBJ_DIR)/signed_domain.o \
+	$(OBJ_DIR)/tnum_domain.o \
+	$(OBJ_DIR)/loop_fixpoint.o \
 	$(OBJ_DIR)/bv_interval.o
 
 .PHONY: all core verify verify-ll verify-mlir audit test bench clean
 
 all: verify core audit test
 
-core: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/ifmr-pack
+core: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/ifmr-pack $(BIN_DIR)/ironflare-receipt
 
 $(OBJ_DIR)/%.o: tools/%.ll | $(OBJ_DIR)
 	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
@@ -55,10 +57,16 @@ $(OBJ_DIR)/%.o: tools/%.ll | $(OBJ_DIR)
 $(BIN_DIR)/ifmr-pack: $(OBJ_DIR)/ifmr_pack.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
+$(BIN_DIR)/ironflare-receipt: $(OBJ_DIR)/sha256.o $(OBJ_DIR)/receipt_emit.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
 $(BIN_DIR)/ironflare-replay: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/checker.o $(OBJ_DIR)/replay_main.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
 $(BIN_DIR)/test_simd_vcgen: $(OBJ_DIR)/simd_interval.o $(OBJ_DIR)/test_simd_vcgen.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
+
+$(BIN_DIR)/test_tnum_loop: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/checker.o $(OBJ_DIR)/tnum_domain.o $(OBJ_DIR)/loop_fixpoint.o $(OBJ_DIR)/test_tnum_loop.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
 audit:
@@ -126,7 +134,7 @@ $(BIN_DIR)/test_semantics: $(OBJ_DIR)/mir_v1.o $(OBJ_DIR)/mir_v2.o $(OBJ_DIR)/te
 $(BIN_DIR)/test_pipeline: $(CORE_OBJS) $(OBJ_DIR)/test_pipeline.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
 
-test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics $(BIN_DIR)/test_pipeline $(BIN_DIR)/test_simd_vcgen
+test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/ifmr-pack $(BIN_DIR)/ironflare-receipt $(BIN_DIR)/test_arena $(BIN_DIR)/test_sha256 $(BIN_DIR)/test_checker $(BIN_DIR)/test_semantics $(BIN_DIR)/test_pipeline $(BIN_DIR)/test_simd_vcgen $(BIN_DIR)/test_tnum_loop
 	@echo "[test] Running Ring-0 arena unit & stress test..."
 	@$(BIN_DIR)/test_arena
 	@echo "[test] PASS: test_arena"
@@ -142,6 +150,9 @@ test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/test_aren
 	@echo "[test] Running MLIR SIMD <4 x i64> batch interval VCGen & 1M-op test..."
 	@$(BIN_DIR)/test_simd_vcgen
 	@echo "[test] PASS: test_simd_vcgen"
+	@echo "[test] Running MLIR tnum reduced-product, loop widening & Ring-0 rules 17-18 test..."
+	@$(BIN_DIR)/test_tnum_loop
+	@echo "[test] PASS: test_tnum_loop"
 	@echo "[test] Running End-to-End Pipeline & 10k-op MIR verification test..."
 	@$(BIN_DIR)/test_pipeline
 	@echo "[test] PASS: test_pipeline"

@@ -184,9 +184,20 @@ cur_fn != "" {
   if (match(s, /^bb[0-9]+([ \t]*\([^)]*\))?[ \t]*:[ \t]*\{/)) {
     match(s, /^bb[0-9]+/)
     cur_bb = substr(s, RSTART, RLENGTH)
+    cur_bb_num = substr(cur_bb, 3) + 0
     gc = bb_g_cnt[cur_bb] + 0
     for (gi = 1; gi <= gc; gi++) {
       add_inst(cur_fn, bb_g_op[cur_bb, gi], 0, bb_g_l[cur_bb, gi], bb_g_r[cur_bb, gi], 64, 0, 0)
+    }
+    next
+  }
+
+  # CFG back-edge detection: `goto -> bbK;` where K <= cur_bb_num
+  if (match(s, /^goto[ \t]*->[ \t]*bb[0-9]+;/)) {
+    match(s, /bb[0-9]+/)
+    tgt_num = substr(s, RSTART + 2, RLENGTH - 2) + 0
+    if (tgt_num <= cur_bb_num) {
+      add_inst(cur_fn, 26, 0, 0, 0, 64, 0, tgt_num)
     }
     next
   }
@@ -338,7 +349,7 @@ cur_fn != "" {
     }
 
     # Binary op: Op(a, b)
-    if (match(rhs, /^(AddWithOverflow|SubWithOverflow|MulWithOverflow|Add|Sub|Mul|Div|Rem|Shl|Shr|Lt|Ne|Eq)\(/)) {
+    if (match(rhs, /^(AddWithOverflow|SubWithOverflow|MulWithOverflow|Add|Sub|Mul|Div|Rem|Shl|Shr|BitAnd|BitOr|BitXor|Lt|Ne|Eq)\(/)) {
       lp = index(rhs, "(")
       bop = substr(rhs, 1, lp - 1)
       inner = substr(rhs, lp + 1)
@@ -369,6 +380,9 @@ cur_fn != "" {
       else if (bop == "Rem") op_code = 7
       else if (bop == "Shl") op_code = 12
       else if (bop == "Shr") op_code = 13
+      else if (bop == "BitAnd") op_code = 22
+      else if (bop == "BitOr") op_code = 23
+      else if (bop == "BitXor") op_code = 24
       if (op_code > 0) add_inst(cur_fn, op_code, dst, la, lb, bits, sflag, 0)
       next
     }

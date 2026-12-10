@@ -72,6 +72,9 @@ run_case "signed_div_min_overflow"  'pub fn target() -> i8 { let a: i8 = -128; l
 run_case "signed_rem_min_overflow"  'pub fn target() -> i8 { let a: i8 = -128; let b: i8 = -1; a % b }'        ''                           "NONE" 1
 run_case "signed_ashr_neg"          'pub fn target() -> i32 { let a: i32 = -16; a >> 2 }'                      '-- ensures: result == -4'  "-4"   0
 run_case "reversed_zero_guard"      'pub fn target(a: u64, b: u64) -> u64 { if 0 == b { 0 } else { a / b } }'  ''                           "NONE" 0
+run_case "tnum_div_nonzero"         'pub fn target(a: u64, b: u64) -> u64 { a / (b | 1) }'                     ''                           "NONE" 0
+run_case "tnum_mask_bounds"         'pub fn target(x: u64) -> u64 { (x & 7) + 100 }'                           '-- ensures: 100 <= result <= 107' "NONE" 0
+run_case "loop_while_safe"          'pub fn target(n: u64) -> u64 { let mut i: u64 = 0; while i < n { i = i.wrapping_add(1); } i }' '' "NONE" 0
 run_case "wrong_spec_refuted"       'pub fn target() -> u64 { 7 }'                                             '-- ensures: result == 8'   "7"    1
 
 echo "[diff] ALL $COUNT/$COUNT differential checks against rustc -O0/-O2 PASSED."
