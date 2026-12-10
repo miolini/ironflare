@@ -574,3 +574,38 @@ Implemented all 3 proposed improvements in pure LLVM IR & MLIR (zero Python):
   soundly by multi-iteration loop widening).
 - `benchmarks/bench_vs_anneal.sh`: end-to-end CLI **`0.21 s`**; `50,000` MIR
   ops **`0.00 s`** (`6.67M` cycles, `3.75 MiB` Peak RSS).
+
+---
+
+## 2026-12-09 — Phase 11: Per-Edge Dirty-Local Loop Widening, `tnum_add` Propagation & Single-Process `--batch` CLI
+
+### Summary
+Implemented all 3 proposed improvements in pure LLVM IR & MLIR (zero Python):
+1. **Per-Edge Dirty-Local Loop Widening (`engine/solver/bv_interval.ll`):**
+   - Replaced scalar `@loop_pass_cnt` with a per-backedge visited bitmap
+     (`@loop_edge_vis`, 64 KB static) and per-local mutation tracking
+     (`@loc_dirty`), supporting nested and sequential loops while preserving
+     loop-invariant constants (verified by `loop_invariant_const`: `let k: u8 = 10; while i < n { out = k + 5; ... }`)
+     and still catching multi-iteration overflow (`loop_while_overflow_u8`).
+2. **Exact Width-Masked `tnum_add` Propagation (`engine/solver/bv_interval.ll`):**
+   - Wired MLIR `@if_tnum_add` + width masking (`8/16/32/64`) +
+     `@if_tnum_tighten_interval` into `op_add_store`, preserving bit-level
+     alignment and parity through addition (verified by `tnum_add_odd_div`:
+     `a / ((b & 14) + 1)` with zero preconditions, plus exact `u8` wrapping
+     compatibility on `wrapping_add_u8`).
+3. **Single-Process `--batch` Crate Fast Path (`tools/cargo-anneal`):**
+   - Upgraded `tools/cargo-anneal verify` to invoke `build/bin/ironflare-core --batch`
+     in a single zero-heap OS process on multi-function crates, verified on a
+     5-function crate in `tests/test_cli_parity.sh`.
+
+### Verification & Measured Results
+- Command: `make all && bash benchmarks/bench_vs_anneal.sh`
+- `tools/anneal-audit`: **PASS** (`8 .ll, 6 .mlir`, monotonic Ring-0 intact,
+  zero Python).
+- All 7 native LLVM/MLIR unit test suites: **PASS**.
+- `tests/test_cli_parity.sh`: **25/25 PASS** (added 5-function crate `--batch`
+  fast-path test).
+- `tests/diff_rustc.sh`: **20/20 PASS** (added `tnum_add_odd_div` and
+  `loop_invariant_const`).
+- `benchmarks/bench_vs_anneal.sh`: `10`-function crate `--batch` in `0.00 s`
+  (`2.28 MiB` Peak RSS); `50,000` MIR ops in `0.01 s` (`3.81 MiB` Peak RSS).

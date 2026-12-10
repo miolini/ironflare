@@ -193,7 +193,29 @@ RECEIPT_BIN="$REPO_ROOT/build/bin/ironflare-receipt"
 ABC_SHA="$("$RECEIPT_BIN" --sha256-str "abc")"
 [ "$ABC_SHA" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ]
 
-# 14. `anneal-audit`
+# 14. Multi-function crate single-process `--batch` fast path in `cargo-anneal`
+MULTI="$TMPDIR_ROOT/multi_crate"
+mkdir -p "$MULTI"
+cat > "$MULTI/lib.rs" <<'EOF'
+pub fn f1() -> u64 { 1 }
+pub fn f2(a: u64, b: u64) -> u64 { a / (b | 1) }
+pub fn f3(a: u64, b: u64) -> u64 { if b == 0 { 0 } else { a / b } }
+pub fn f4(x: u64) -> u64 { (x & 15) + 1 }
+pub fn f5(a: u64, b: u64) -> u64 { a / ((b & 14) + 1) }
+EOF
+cat > "$MULTI/request.json" <<'EOF'
+{
+  "schema_version": 1,
+  "compilation": {"source_root": ".", "crate_root": "lib.rs", "crate_name": "multic", "source_files": ["lib.rs"]},
+  "scope": {"kind": "crate"},
+  "proof": {"source_root": ".", "sources": []}
+}
+EOF
+expect_rc 0 "5-function crate --batch fast path" "$CARGO_ANNEAL" verify --request "$MULTI/request.json" --format json
+[ "$(jq '.units | length' "$TMPDIR_ROOT/last.out")" = "5" ]
+[ "$(jq -r '.verdict' "$TMPDIR_ROOT/last.out")" = "crate_verified" ]
+
+# 15. `anneal-audit`
 expect_rc 0 "anneal-audit" "$ANNEAL_AUDIT"
 
-echo "[test] PASS: test_cli_parity (all 24 drop-in google/anneal, CFG, inter-proc, batch, replay, security & spec-closure checks passed)"
+echo "[test] PASS: test_cli_parity (all 25 drop-in google/anneal, CFG, inter-proc, batch, replay, security & spec-closure checks passed)"

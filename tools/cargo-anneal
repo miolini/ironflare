@@ -490,6 +490,12 @@ cmd_verify() {
   [ "$profile_arg" = "v2" ] && prof_ov=2
 
   local units_json="[]" overall_status=0 total_steps=0 total_nodes=0 total_insts=0 max_prof=1 rcpt_concat=""
+  local use_batch=0
+  if [ ${#targets[@]} -gt 1 ] && [ -z "$artifacts_dir" ] && [ "$do_replay" -eq 0 ]; then
+    use_batch=1
+  fi
+
+  local batch_names=() batch_profs=() batch_insts=() batch_ifmrs=()
   for tname in "${targets[@]}"; do
     local awk_out="$td/awk_${tname//::/_}.txt"
     awk -v mode=emit -v target_fn="$tname" -v spec_file="$combined_spec" \
@@ -511,6 +517,14 @@ cmd_verify() {
     local ifmr_path="$td/${tname//::/_}.ifmr"
     tail -n +2 "$awk_out" | "$PACK_BIN" "$ifmr_path"
     [ -n "$artifacts_dir" ] && cp "$ifmr_path" "$artifacts_dir/${tname//::/_}.ifmr"
+
+    if [ "$use_batch" -eq 1 ]; then
+      batch_names+=("$tname")
+      batch_profs+=("$uprof")
+      batch_insts+=("$uinsts")
+      batch_ifmrs+=("$ifmr_path")
+      continue
+    fi
 
     local cert_path=""
     if [ -n "$artifacts_dir" ]; then
@@ -565,6 +579,40 @@ cmd_verify() {
       --argjson mi "$uinsts" --argjson ps "$steps" --argjson an "$nodes" --arg r "$rcpt" \
       '. + [{name:$n, status:$s, profile:$p, mir_insts:$mi, proof_steps:$ps, arena_nodes:$an, ring0_receipt_sha256:$r}]' <<<"$units_json")"
   done
+
+  # Single-process --batch execution for multi-function crates
+  if [ "$use_batch" -eq 1 ] && [ ${#batch_ifmrs[@]} -gt 0 ]; then
+    local batch_out="$td/batch.out"
+    "$CORE_BIN" --batch "${batch_ifmrs[@]}" > "$batch_out" || true
+    while IFS= read -r bline; do
+      if [[ "$bline" =~ UNIT=([0-9]+)[[:space:]]+STATUS=([0-9]+)[[:space:]]+STEPS=([0-9]+)[[:space:]]+NODES=([0-9]+)[[:space:]]+RECEIPT=([0-9a-f]{64}) ]]; then
+        local bi="${BASH_REMATCH[1]}" st="${BASH_REMATCH[2]}" steps="${BASH_REMATCH[3]}" nodes="${BASH_REMATCH[4]}" rcpt="${BASH_REMATCH[5]}"
+        local bname="${batch_names[$bi]}" uprof="${batch_profs[$bi]}" uinsts="${batch_insts[$bi]}"
+        total_steps=$((total_steps + steps))
+        total_nodes=$((total_nodes + nodes))
+        total_insts=$((total_insts + uinsts))
+        [ "$uprof" -gt "$max_prof" ] && max_prof="$uprof"
+        if [ -z "$rcpt_concat" ]; then rcpt_concat="$rcpt"; else rcpt_concat="${rcpt_concat}|${rcpt}"; fi
+        local st_name="failed"
+        case "$st" in
+          0) st_name="verified" ;;
+          1) st_name="failed_spec" ;;
+          2) st_name="failed_ub" ;;
+          3) st_name="failed_ring0_check" ;;
+          4) st_name="unsupported" ;;
+          5) st_name="io_error" ;;
+        esac
+        if [ "$st" -eq 4 ]; then
+          [ "$overall_status" -lt 2 ] && overall_status=2
+        elif [ "$st" -ne 0 ]; then
+          [ "$overall_status" -lt 1 ] && overall_status=1
+        fi
+        units_json="$(jq --arg n "$bname" --arg s "$st_name" --arg p "v$uprof" \
+          --argjson mi "$uinsts" --argjson ps "$steps" --argjson an "$nodes" --arg r "$rcpt" \
+          '. + [{name:$n, status:$s, profile:$p, mir_insts:$mi, proof_steps:$ps, arena_nodes:$an, ring0_receipt_sha256:$r}]' <<<"$units_json")"
+      fi
+    done < "$batch_out"
+  fi
 
   local verdict badge
   if [ "$overall_status" -eq 0 ]; then

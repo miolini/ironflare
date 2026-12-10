@@ -96,7 +96,7 @@ ironflare/
 ├── engine/
 │   ├── vcgen/              # Pure MLIR: ssa_wp, signed_domain, tnum_domain, simd_interval (<4xi64>)
 │   └── solver/             # Pure LLVM IR: bv_interval, loop_fixpoint, ironflare_main (--batch + .ifcert)
-├── tests/                  # Native LLVM/MLIR unit tests (7 suites), CLI parity (24), rustc diff (18)
+├── tests/                  # Native LLVM/MLIR unit tests (7 suites), CLI parity (25), rustc diff (20)
 ├── benchmarks/             # Scaling (bench_scaling.sh) & head-to-head vs Anneal (bench_vs_anneal.sh)
 └── tools/                  # Drop-in cargo-anneal CLI, mir_extract.awk, ifmr_pack.ll, receipt_emit.ll, anneal-audit
 ```

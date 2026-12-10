@@ -74,7 +74,9 @@ run_case "signed_ashr_neg"          'pub fn target() -> i32 { let a: i32 = -16; 
 run_case "reversed_zero_guard"      'pub fn target(a: u64, b: u64) -> u64 { if 0 == b { 0 } else { a / b } }'  ''                           "NONE" 0
 run_case "tnum_div_nonzero"         'pub fn target(a: u64, b: u64) -> u64 { a / (b | 1) }'                     ''                           "NONE" 0
 run_case "tnum_mask_bounds"         'pub fn target(x: u64) -> u64 { (x & 7) + 100 }'                           '-- ensures: 100 <= result <= 107' "NONE" 0
+run_case "tnum_add_odd_div"         'pub fn target(a: u64, b: u64) -> u64 { a / ((b & 14) + 1) }'              ''                           "NONE" 0
 run_case "loop_while_safe"          'pub fn target(n: u64) -> u64 { let mut i: u64 = 0; while i < n { i = i.wrapping_add(1); } i }' '' "NONE" 0
+run_case "loop_invariant_const"     'pub fn target(n: u64) -> u8 { let k: u8 = 10; let mut i: u64 = 0; let mut out: u8 = 0; while i < n { out = k + 5; i = i.wrapping_add(1); } out }' '' "NONE" 0
 run_case "loop_while_overflow_u8"   'pub fn target(n: u64) -> u8 { let mut s: u8 = 0; let mut i: u64 = 0; while i < n { s = s + 10; i = i.wrapping_add(1); } s }' '' "NONE" 1
 run_case "wrong_spec_refuted"       'pub fn target() -> u64 { 7 }'                                             '-- ensures: result == 8'   "7"    1
 

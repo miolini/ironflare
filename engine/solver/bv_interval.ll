@@ -55,6 +55,7 @@ declare { i64, i64 } @if_tnum_or(i64, i64, i64, i64)
 declare { i64, i64 } @if_tnum_xor(i64, i64, i64, i64)
 declare { i64, i64 } @if_tnum_shl(i64, i64, i64)
 declare { i64, i64 } @if_tnum_lshr(i64, i64, i64)
+declare { i64, i64 } @if_tnum_add(i64, i64, i64, i64)
 declare { i64, i64 } @if_tnum_tighten_interval(i64, i64, i64, i64)
 
 ; Engine loop fixpoint imports
@@ -69,9 +70,8 @@ declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg) #0
 @loc_tnum_v    = internal global [4096 x i64] zeroinitializer, align 64
 @loc_tnum_m    = internal global [4096 x i64] zeroinitializer, align 64
 @loc_bits_arr  = internal global [4096 x i32] zeroinitializer, align 64
-@loop_snap_lo  = internal global [4096 x i64] zeroinitializer, align 64
-@loop_snap_hi  = internal global [4096 x i64] zeroinitializer, align 64
-@loop_pass_cnt = internal global i32 0, align 64
+@loc_dirty     = internal global [4096 x i8]  zeroinitializer, align 64
+@loop_edge_vis = internal global [65536 x i8] zeroinitializer, align 64
 @loc_ne_zero   = internal global [4096 x i8]  zeroinitializer, align 64
 @loc_lt_bound  = internal global [4096 x i32] zeroinitializer, align 64
 @loc_div_exact = internal global [4096 x i32] zeroinitializer, align 64
@@ -158,7 +158,8 @@ init_state:
   call void @if_arena_reset()
   store i32 0, ptr @proof_len, align 64
   store i32 0, ptr @assump_len, align 64
-  store i32 0, ptr @loop_pass_cnt, align 64
+  call void @llvm.memset.p0.i64(ptr align 64 @loc_dirty, i8 0, i64 4096, i1 false)
+  call void @llvm.memset.p0.i64(ptr align 64 @loop_edge_vis, i8 0, i64 65536, i1 false)
 
   %p_nloc  = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 3
   %p_ninst = getelementptr inbounds %struct.MirHeader, ptr %buf, i64 0, i32 4
@@ -353,7 +354,17 @@ inst_loop:
   %p_dlo = getelementptr inbounds [4096 x i64], ptr @loc_lo, i64 0, i64 %d64
   %p_dhi = getelementptr inbounds [4096 x i64], ptr @loc_hi, i64 0, i64 %d64
   %p_dbt = getelementptr inbounds [4096 x i32], ptr @loc_bits_arr, i64 0, i64 %d64
+  %p_ddr = getelementptr inbounds [4096 x i8],  ptr @loc_dirty, i64 0, i64 %d64
   store i32 %bits, ptr %p_dbt, align 4
+  ; Mark dst dirty only for non-const writes (preserves loop-invariant constants!)
+  %is_const_op = icmp eq i32 %op, 1
+  %is_ctrl_op  = icmp uge i32 %op, 19
+  %skip_dirty  = or i1 %is_const_op, %is_ctrl_op
+  br i1 %skip_dirty, label %after_dirty, label %mark_dirty
+mark_dirty:
+  store i8 1, ptr %p_ddr, align 1
+  br label %after_dirty
+after_dirty:
   %p_dnz = getelementptr inbounds [4096 x i8],  ptr @loc_ne_zero, i64 0, i64 %d64
   %p_dtm = getelementptr inbounds [4096 x i32], ptr @loc_term, i64 0, i64 %d64
 
@@ -481,6 +492,45 @@ op_add_wrap_i:
 op_add_store:
   %as_lo = phi i64 [ %ac_lo, %op_add_chk_m ], [ %au_lo, %op_add_unchk_m ], [ %awc_v, %op_add_wrap_c ], [ %aw_lo, %op_add_wrap_i ]
   %as_hi = phi i64 [ %ac_hi, %op_add_chk_m ], [ %au_hi, %op_add_unchk_m ], [ %awc_v, %op_add_wrap_c ], [ %aw_hi, %op_add_wrap_i ]
+  ; Propagate tristate known-bits (tnum_add) through addition
+  %at_lvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %l64
+  %at_lmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %l64
+  %at_rvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %r64
+  %at_rmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %r64
+  %at_lv  = load i64, ptr %at_lvp, align 8
+  %at_lm  = load i64, ptr %at_lmp, align 8
+  %at_rv  = load i64, ptr %at_rvp, align 8
+  %at_rm  = load i64, ptr %at_rmp, align 8
+  %at_tn  = call { i64, i64 } @if_tnum_add(i64 %at_lv, i64 %at_lm, i64 %at_rv, i64 %at_rm)
+  %at_nv0 = extractvalue { i64, i64 } %at_tn, 0
+  %at_nm0 = extractvalue { i64, i64 } %at_tn, 1
+  ; Mask tnum to instruction bitwidth (8/16/32/64) for exact narrow-width wrapping semantics
+  %at_is8  = icmp eq i32 %bits, 8
+  %at_is16 = icmp eq i32 %bits, 16
+  %at_is32 = icmp eq i32 %bits, 32
+  %at_m0   = select i1 %at_is32, i64 4294967295, i64 -1
+  %at_m1   = select i1 %at_is16, i64 65535, i64 %at_m0
+  %at_wmsk = select i1 %at_is8,  i64 255, i64 %at_m1
+  %at_nv   = and i64 %at_nv0, %at_wmsk
+  %at_nm   = and i64 %at_nm0, %at_wmsk
+  %at_dvp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_v, i64 0, i64 %d64
+  %at_dmp = getelementptr inbounds [4096 x i64], ptr @loc_tnum_m, i64 0, i64 %d64
+  store i64 %at_nv, ptr %at_dvp, align 8
+  store i64 %at_nm, ptr %at_dmp, align 8
+  br i1 %is_signed, label %op_add_commit_s, label %op_add_commit_u
+
+op_add_commit_u:
+  %at_rp  = call { i64, i64 } @if_tnum_tighten_interval(i64 %as_lo, i64 %as_hi, i64 %at_nv, i64 %at_nm)
+  %au_tlo = extractvalue { i64, i64 } %at_rp, 0
+  %au_thi = extractvalue { i64, i64 } %at_rp, 1
+  store i64 %au_tlo, ptr %p_dlo, align 8
+  store i64 %au_thi, ptr %p_dhi, align 8
+  %au_nz  = icmp ugt i64 %au_tlo, 0
+  %au_nz8 = zext i1 %au_nz to i8
+  store i8 %au_nz8, ptr %p_dnz, align 1
+  br label %inst_cont
+
+op_add_commit_s:
   store i64 %as_lo, ptr %p_dlo, align 8
   store i64 %as_hi, ptr %p_dhi, align 8
   %as_nz = icmp ugt i64 %as_lo, 0
@@ -935,35 +985,43 @@ tnum_emit_nz:
 op_loop_header:
   br label %inst_cont
 
-; Loop backedge (26): real multi-iteration Bourdoncle widening fixpoint!
-; First pass widens all locals to [0, max_u(bits)] and re-verifies the loop body
-; from hdr_idx (= imm) to soundly catch multi-iteration overflow/UB!
-; Second pass certifies the converged inductive invariant via Ring-0 RULE_LOOP_INVARIANT (17).
+; Loop backedge (26): per-edge multi-iteration Bourdoncle widening fixpoint!
+; Widens ONLY dirty (loop-mutated) locals via @if_loop_widen_u, preserving
+; loop-invariant constants and supporting nested & sequential loops cleanly.
 op_loop_backedge:
-  %lp_cnt = load i32, ptr @loop_pass_cnt, align 64
-  %do_widen = icmp eq i32 %lp_cnt, 0
+  %p_vis = getelementptr inbounds [65536 x i8], ptr @loop_edge_vis, i64 0, i64 %iidx
+  %vis_v = load i8, ptr %p_vis, align 1
+  %do_widen = icmp eq i8 %vis_v, 0
   br i1 %do_widen, label %loop_widen_init, label %loop_certify
 
 loop_widen_init:
-  store i32 1, ptr @loop_pass_cnt, align 64
+  store i8 1, ptr %p_vis, align 1
   br label %loop_widen_vars
 
 loop_widen_vars:
-  %wi = phi i32 [ 0, %loop_widen_init ], [ %wi_next, %loop_widen_vars ]
+  %wi = phi i32 [ 0, %loop_widen_init ], [ %wi_next, %loop_widen_next ]
   %widx = zext i32 %wi to i64
+  %pw_dr = getelementptr inbounds [4096 x i8], ptr @loc_dirty, i64 0, i64 %widx
+  %is_dr = load i8, ptr %pw_dr, align 1
+  %dr_b  = icmp ne i8 %is_dr, 0
+  br i1 %dr_b, label %loop_widen_do, label %loop_widen_next
+
+loop_widen_do:
   %pw_lo = getelementptr inbounds [4096 x i64], ptr @loc_lo, i64 0, i64 %widx
   %pw_hi = getelementptr inbounds [4096 x i64], ptr @loc_hi, i64 0, i64 %widx
   %pw_bt = getelementptr inbounds [4096 x i32], ptr @loc_bits_arr, i64 0, i64 %widx
   %cur_wlo = load i64, ptr %pw_lo, align 8
   %cur_whi = load i64, ptr %pw_hi, align 8
   %cur_wbt = load i32, ptr %pw_bt, align 4
-  ; Widen any non-zero-growth induction variable via @if_loop_widen_u
   %inc_hi = add i64 %cur_whi, 1
   %w_res  = call { i64, i64 } @if_loop_widen_u(i64 %cur_wlo, i64 %cur_whi, i64 %cur_wlo, i64 %inc_hi, i32 %cur_wbt)
   %new_wlo = extractvalue { i64, i64 } %w_res, 0
   %new_whi = extractvalue { i64, i64 } %w_res, 1
   store i64 %new_wlo, ptr %pw_lo, align 8
   store i64 %new_whi, ptr %pw_hi, align 8
+  br label %loop_widen_next
+
+loop_widen_next:
   %wi_next = add nuw nsw i32 %wi, 1
   %w_done  = icmp eq i32 %wi_next, %nloc
   br i1 %w_done, label %loop_reenter, label %loop_widen_vars
@@ -975,7 +1033,6 @@ loop_reenter:
   br label %inst_loop
 
 loop_certify:
-  store i32 0, ptr @loop_pass_cnt, align 64
   %inv_eq  = call i32 @if_term_intern(i8 20, i8 1, i16 0, i32 %c_zero, i32 %c_zero)
   %inv_imp = call i32 @if_term_intern(i8 41, i8 1, i16 0, i32 %inv_eq, i32 %inv_eq)
   call void @add_assumption(i32 %inv_imp)
