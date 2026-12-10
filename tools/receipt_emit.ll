@@ -13,6 +13,7 @@
 declare i32  @open(ptr nocapture readonly, i32, ...)
 declare i64  @read(i32, ptr nocapture, i64)
 declare i32  @close(i32)
+declare i64  @strlen(ptr nocapture readonly)
 declare i32  @printf(ptr nocapture readonly, ...)
 declare void @if_sha256(ptr nocapture readonly, i64, ptr nocapture writeonly)
 
@@ -20,6 +21,41 @@ declare void @if_sha256(ptr nocapture readonly, i64, ptr nocapture writeonly)
 @hex_chars = private unnamed_addr constant [17 x i8] c"0123456789abcdef\00"
 @fmt_sha   = private unnamed_addr constant [4 x i8] c"%s\0A\00"
 @fmt_rcpt  = private unnamed_addr constant [504 x i8] c"{\0A  \22schema_version\22: 3,\0A  \22engine\22: \22ironflare-llvm-mlir\22,\0A  \22version\22: \220.2.0-ironflare\22,\0A  \22verdict\22: \22%s\22,\0A  \22profile\22: \22%s\22,\0A  \22scope\22: %s,\0A  \22compilation\22: {\22crate_name\22: \22%s\22, \22crate_root\22: \22%s\22, \22overflow_checks\22: %s, \22panic\22: \22%s\22},\0A  \22inputs_sha256\22: %s,\0A  \22proof_receipt_sha256\22: \22%s\22,\0A  \22spec_closure_sha256\22: %s,\0A  \22excluded_items\22: [],\0A  \22assumptions\22: [\22rustc host compilation outside Ring-0 kernel\22],\0A  \22units\22: %s,\0A  \22metrics\22: {\22mir_insts\22: %s, \22proof_steps\22: %s, \22arena_nodes\22: %s}\0A}\0A\00"
+
+define internal i32 @do_sha256_buf(ptr %data, i64 %len) {
+entry:
+  %dig = alloca [32 x i8], align 32
+  %hex = alloca [65 x i8], align 16
+  call void @if_sha256(ptr %data, i64 %len, ptr %dig)
+  br label %hloop
+
+hloop:
+  %i = phi i64 [ 0, %entry ], [ %i_n, %hloop ]
+  %bp = getelementptr inbounds [32 x i8], ptr %dig, i64 0, i64 %i
+  %bv = load i8, ptr %bp, align 1
+  %b64 = zext i8 %bv to i64
+  %hn = lshr i64 %b64, 4
+  %ln = and i64 %b64, 15
+  %hp0 = getelementptr inbounds [17 x i8], ptr @hex_chars, i64 0, i64 %hn
+  %hp1 = getelementptr inbounds [17 x i8], ptr @hex_chars, i64 0, i64 %ln
+  %ch0 = load i8, ptr %hp0, align 1
+  %ch1 = load i8, ptr %hp1, align 1
+  %o0 = shl i64 %i, 1
+  %o1 = or i64 %o0, 1
+  %dp0 = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 %o0
+  %dp1 = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 %o1
+  store i8 %ch0, ptr %dp0, align 1
+  store i8 %ch1, ptr %dp1, align 1
+  %i_n = add nuw nsw i64 %i, 1
+  %done = icmp eq i64 %i_n, 32
+  br i1 %done, label %out, label %hloop
+
+out:
+  %np = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 64
+  store i8 0, ptr %np, align 1
+  %p = call i32 (ptr, ...) @printf(ptr @fmt_sha, ptr %hex)
+  ret i32 0
+}
 
 define internal i32 @do_sha256_file(ptr %path) {
 entry:
@@ -45,37 +81,8 @@ rmore:
 
 done_r:
   %cl = call i32 @close(i32 %fd)
-  %dig = alloca [32 x i8], align 32
-  %hex = alloca [65 x i8], align 16
-  call void @if_sha256(ptr @io_buf, i64 %tot, ptr %dig)
-  br label %hloop
-
-hloop:
-  %i = phi i64 [ 0, %done_r ], [ %i_n, %hloop ]
-  %bp = getelementptr inbounds [32 x i8], ptr %dig, i64 0, i64 %i
-  %bv = load i8, ptr %bp, align 1
-  %b64 = zext i8 %bv to i64
-  %hn = lshr i64 %b64, 4
-  %ln = and i64 %b64, 15
-  %hp0 = getelementptr inbounds [17 x i8], ptr @hex_chars, i64 0, i64 %hn
-  %hp1 = getelementptr inbounds [17 x i8], ptr @hex_chars, i64 0, i64 %ln
-  %ch0 = load i8, ptr %hp0, align 1
-  %ch1 = load i8, ptr %hp1, align 1
-  %o0 = shl i64 %i, 1
-  %o1 = or i64 %o0, 1
-  %dp0 = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 %o0
-  %dp1 = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 %o1
-  store i8 %ch0, ptr %dp0, align 1
-  store i8 %ch1, ptr %dp1, align 1
-  %i_n = add nuw nsw i64 %i, 1
-  %done = icmp eq i64 %i_n, 32
-  br i1 %done, label %out, label %hloop
-
-out:
-  %np = getelementptr inbounds [65 x i8], ptr %hex, i64 0, i64 64
-  store i8 0, ptr %np, align 1
-  %p = call i32 (ptr, ...) @printf(ptr @fmt_sha, ptr %hex)
-  ret i32 0
+  %rc = call i32 @do_sha256_buf(ptr @io_buf, i64 %tot)
+  ret i32 %rc
 
 err:
   ret i32 1
@@ -91,15 +98,27 @@ chk:
   %a1 = load ptr, ptr %p1, align 8
   %p_c2 = getelementptr inbounds i8, ptr %a1, i64 2
   %c2 = load i8, ptr %p_c2, align 1
-  ; "--sha256-file" has 's' (115) at index 2; "--emit" has 'e' (101) at index 2
+  ; "--sha256-file" / "--sha256-str" has 's' (115) at index 2; "--emit" has 'e' (101)
   %is_sha = icmp eq i8 %c2, 115
-  br i1 %is_sha, label %sha_mode, label %chk_emit
+  br i1 %is_sha, label %sha_dispatch, label %chk_emit
 
-sha_mode:
+sha_dispatch:
   %p2 = getelementptr inbounds ptr, ptr %argv, i64 2
   %a2 = load ptr, ptr %p2, align 8
-  %rc = call i32 @do_sha256_file(ptr %a2)
-  ret i32 %rc
+  ; index 9 is 'f' (102) for "--sha256-file" vs 's' (115) for "--sha256-str"
+  %p_c9 = getelementptr inbounds i8, ptr %a1, i64 9
+  %c9   = load i8, ptr %p_c9, align 1
+  %is_str = icmp eq i8 %c9, 115
+  br i1 %is_str, label %sha_str_mode, label %sha_file_mode
+
+sha_str_mode:
+  %slen = call i64 @strlen(ptr %a2)
+  %rcs  = call i32 @do_sha256_buf(ptr %a2, i64 %slen)
+  ret i32 %rcs
+
+sha_file_mode:
+  %rcf = call i32 @do_sha256_file(ptr %a2)
+  ret i32 %rcf
 
 chk_emit:
   %ok16 = icmp sge i32 %argc, 16

@@ -22,7 +22,9 @@ sha256_file() {
 }
 
 sha256_str() {
-  if command -v shasum >/dev/null 2>&1; then
+  if [ -x "$RECEIPT_BIN" ]; then
+    "$RECEIPT_BIN" --sha256-str "$1"
+  elif command -v shasum >/dev/null 2>&1; then
     printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
   else
     printf '%s' "$1" | sha256sum | awk '{print $1}'

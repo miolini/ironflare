@@ -174,7 +174,20 @@ t8_run:
   call void @write_inst(i32 0, i64 10002, i32 21, i32 0, i32 0, i32 0, i32 64, i64 0)
   %r8 = call i32 @if_verify_mir_buffer(ptr @buf, i64 320152, ptr %rcpt, ptr %steps, ptr %nodes)
   %ok8 = icmp eq i32 %r8, 0
-  br i1 %ok8, label %pass, label %fail8
+  br i1 %ok8, label %t9_tnum_div_exact, label %fail8
+
+; Test 9: tnum left-shift trailing-zero divisibility: unchecked_div_exact(x << 3, 8) -> VERIFIED (0)
+t9_tnum_div_exact:
+  ; _1 = unconstrained x; _2 = 3; _3 = 8; _4 = _1 << _2; _0 = unchecked_div_exact(_4, _3); ret _0
+  call void @write_hdr(i32 1, i32 5, i32 5, i32 1, i32 0, i32 0, i64 0, i64 0)
+  call void @write_inst(i32 0, i64 0, i32 1,  i32 2, i32 0, i32 0, i32 64, i64 3)
+  call void @write_inst(i32 0, i64 1, i32 1,  i32 3, i32 0, i32 0, i32 64, i64 8)
+  call void @write_inst(i32 0, i64 2, i32 12, i32 4, i32 1, i32 2, i32 64, i64 0)
+  call void @write_inst(i32 0, i64 3, i32 11, i32 0, i32 4, i32 3, i32 64, i64 0)
+  call void @write_inst(i32 0, i64 4, i32 21, i32 0, i32 0, i32 0, i32 64, i64 0)
+  %r9 = call i32 @if_verify_mir_buffer(ptr @buf, i64 216, ptr %rcpt, ptr %steps, ptr %nodes)
+  %ok9 = icmp eq i32 %r9, 0
+  br i1 %ok9, label %pass, label %fail9
 
 pass:  ret i32 0
 fail1: ret i32 1
@@ -185,4 +198,5 @@ fail5: ret i32 5
 fail6: ret i32 6
 fail7: ret i32 7
 fail8: ret i32 8
+fail9: ret i32 9
 }

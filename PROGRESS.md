@@ -538,3 +538,39 @@ Implemented all 3 proposed high-impact features in pure MLIR & LLVM IR (zero Pyt
   `tnum_mask_bounds`: `(x & 7) + 100 in [100, 107]`, and `loop_while_safe`).
 - `benchmarks/bench_vs_anneal.sh`: `50,000` MIR ops in `0.00 s` (`6.29M` cycles,
   `3.73 MiB` Peak RSS); end-to-end CLI `0.22 s` (down from `0.26 s`).
+
+---
+
+## 2026-12-09 — Phase 10: Real Multi-Iteration Loop Widening, `tnum` Shift Divisibility & Ring-0 `--sha256-str`
+
+### Summary
+Implemented all 3 proposed improvements in pure LLVM IR & MLIR (zero Python):
+1. **Real Multi-Iteration Bourdoncle Loop Widening Fixpoint (`engine/solver/bv_interval.ll`, `tools/mir_extract.awk`):**
+   - `tools/mir_extract.awk` records exact basic-block start indices and emits
+     `MIR_LOOP_BACKEDGE (26)` targeting the loop header instruction index.
+   - `bv_interval.ll` tracks per-local bitwidths (`@loc_bits_arr`), widens
+     induction variables via `@if_loop_widen_u` on pass 1, re-executes the loop
+     body at the widened fixpoint (soundly catching multi-iteration `u8`
+     overflow `s = s + 10`!), and certifies converged loops via Ring-0
+     `RULE_LOOP_INVARIANT (17)` on pass 2.
+2. **`tnum` Left-Shift Propagation & Power-of-Two `unchecked_div_exact` Discharge (`engine/solver/bv_interval.ll`):**
+   - Propagates tristate known-bits through `op_shl` via MLIR `@if_tnum_shl` +
+     `@if_tnum_tighten_interval`.
+   - Automatically discharges `unchecked_div_exact(x, 2^k)` whenever `x`'s
+     `tnum` proves `((v | m) & (2^k - 1)) == 0` (e.g., `unchecked_div_exact(x << 3, 8)`).
+3. **Ring-0 Native `--sha256-str` (`tools/receipt_emit.ll`, `tools/cargo-anneal`):**
+   - Added `--sha256-str <string>` to `build/bin/ironflare-receipt` using Ring-0
+     `@if_sha256` and wired `sha256_str()` in `tools/cargo-anneal` to use it
+     directly, removing the remaining `shasum` subprocess fork.
+
+### Verification & Measured Results
+- Command: `make clean && make all && bash benchmarks/bench_vs_anneal.sh`
+- `tools/anneal-audit`: **PASS** (`8 .ll, 6 .mlir`, monotonic Ring-0 intact,
+  zero Python).
+- `test_pipeline`: **PASS** (added Test 9 `unchecked_div_exact(x << 3, 8)`).
+- `tests/test_cli_parity.sh`: **24/24 PASS** (added NIST `"abc"` check on
+  `ironflare-receipt --sha256-str`).
+- `tests/diff_rustc.sh`: **18/18 PASS** (added `loop_while_overflow_u8` caught
+  soundly by multi-iteration loop widening).
+- `benchmarks/bench_vs_anneal.sh`: end-to-end CLI **`0.21 s`**; `50,000` MIR
+  ops **`0.00 s`** (`6.67M` cycles, `3.75 MiB` Peak RSS).

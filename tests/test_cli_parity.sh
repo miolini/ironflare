@@ -188,7 +188,12 @@ cat > "$FFI/request.json" <<'EOF'
 EOF
 expect_rc 2 "unresolved extern C FFI fails closed" "$CARGO_ANNEAL" verify --request "$FFI/request.json"
 
-# 13. `anneal-audit`
+# 13. Native Ring-0 `ironflare-receipt --sha256-str` matches NIST "abc" vector
+RECEIPT_BIN="$REPO_ROOT/build/bin/ironflare-receipt"
+ABC_SHA="$("$RECEIPT_BIN" --sha256-str "abc")"
+[ "$ABC_SHA" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ]
+
+# 14. `anneal-audit`
 expect_rc 0 "anneal-audit" "$ANNEAL_AUDIT"
 
-echo "[test] PASS: test_cli_parity (all 23 drop-in google/anneal, CFG, inter-proc, batch, replay, security & spec-closure checks passed)"
+echo "[test] PASS: test_cli_parity (all 24 drop-in google/anneal, CFG, inter-proc, batch, replay, security & spec-closure checks passed)"

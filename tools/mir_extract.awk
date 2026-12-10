@@ -185,6 +185,7 @@ cur_fn != "" {
     match(s, /^bb[0-9]+/)
     cur_bb = substr(s, RSTART, RLENGTH)
     cur_bb_num = substr(cur_bb, 3) + 0
+    bb_start_inst[cur_fn, cur_bb_num] = fn_ninst[cur_fn] + 1
     gc = bb_g_cnt[cur_bb] + 0
     for (gi = 1; gi <= gc; gi++) {
       add_inst(cur_fn, bb_g_op[cur_bb, gi], 0, bb_g_l[cur_bb, gi], bb_g_r[cur_bb, gi], 64, 0, 0)
@@ -197,7 +198,8 @@ cur_fn != "" {
     match(s, /bb[0-9]+/)
     tgt_num = substr(s, RSTART + 2, RLENGTH - 2) + 0
     if (tgt_num <= cur_bb_num) {
-      add_inst(cur_fn, 26, 0, 0, 0, 64, 0, tgt_num)
+      hdr_idx = ((cur_fn, tgt_num) in bb_start_inst) ? (bb_start_inst[cur_fn, tgt_num] - 1) : 0
+      add_inst(cur_fn, 26, 0, 0, 0, 64, 0, hdr_idx)
     }
     next
   }
