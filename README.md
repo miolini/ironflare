@@ -97,8 +97,8 @@ ironflare/
 │   ├── vcgen/              # Pure MLIR: ssa_wp.mlir, signed_domain.mlir, simd_interval.mlir (<4xi64>)
 │   └── solver/             # Pure LLVM IR: bv_interval.ll, ironflare_main.ll (--batch + .ifcert)
 ├── tests/                  # Native LLVM/MLIR unit tests, CLI parity (23 checks), rustc diff (14 checks)
-├── benchmarks/             # Scaling (bench_scaling.py) & head-to-head vs Anneal (bench_vs_anneal.py)
-└── tools/                  # Drop-in cargo-anneal CLI, rustc MIR extractor, anneal-audit
+├── benchmarks/             # Scaling (bench_scaling.sh) & head-to-head vs Anneal (bench_vs_anneal.sh)
+└── tools/                  # Drop-in cargo-anneal CLI (bash/jq), mir_extract.awk, ifmr_pack.ll, anneal-audit
 ```
 
 ---
@@ -130,9 +130,8 @@ export LLVM_BIN="$(brew --prefix llvm)/bin"
 
 ### Measured IronFlare Performance (Apple Silicon `arm64-apple-darwin`, Homebrew LLVM 23.1.4)
 
-Reproduced via `python3 benchmarks/bench_vs_anneal.py` (5-run median wall-clock
-latency and Peak RSS via `/usr/bin/time -l`) across Anneal's canonical
-workloads:
+Reproduced via `bash benchmarks/bench_vs_anneal.sh` (wall-clock latency and
+Peak RSS via `/usr/bin/time -l`) across Anneal's canonical workloads:
 
 | Workload | IronFlare Median (ms) | IronFlare Peak RSS (MiB) | CPU Cycles |
 | :--- | ---: | ---: | ---: |
@@ -164,7 +163,7 @@ workloads:
 > installed, run side-by-side measurements directly with:
 >
 > ```sh
-> GOOGLE_ANNEAL_BIN=/path/to/google/cargo-anneal python3 benchmarks/bench_vs_anneal.py
+> GOOGLE_ANNEAL_BIN=/path/to/google/cargo-anneal bash benchmarks/bench_vs_anneal.sh
 > ```
 
 | Metric / Dimension | `google/anneal` (Upstream Architecture) | **IronFlare (Measured on arm64 macOS)** |
@@ -208,11 +207,11 @@ make bench
   and native `build/bin/ironflare-core`.
 - **Phase 4 — Drop-In `google/anneal` Compatibility:** `tools/cargo-anneal`
   (`verify`, `init`, `inspect`, `shard-plan`, `skill`, Receipt Schema v3,
-  fail-closed Cargo config audit), `tools/ironflare_mir_extract.py`
-  (`rustc --emit=mir`), and `tools/anneal-audit`.
+  fail-closed Cargo config audit), `tools/mir_extract.awk` + `tools/ifmr_pack.ll`
+  (`rustc --emit=mir`), and `tools/anneal-audit` (zero Python).
 - **Phase 5 — Differential Testing & Scaling Benchmarks:** Differential harness
-  against `rustc -O0` / `rustc -O2` (`tests/diff_rustc.py`) and $N = 100 \dots 50{,}000$
-  scaling & Peak-RSS benchmarks (`benchmarks/bench_scaling.py`).
+  against `rustc -O0` / `rustc -O2` (`tests/diff_rustc.sh`) and $N = 100 \dots 50{,}000$
+  scaling & Peak-RSS benchmarks (`benchmarks/bench_scaling.sh`).
 - **Phase 6 — CFG Guards, SIMD `<4 x i64>` VCGen & Standalone Replay:**
   Path-sensitive `SwitchInt` branch refinement, Ring-0 rules 16–17, MLIR
   `vector<4xi64>` batch VCGen (`engine/vcgen/simd_interval.mlir`), Ring-0-only
@@ -221,7 +220,7 @@ make bench
 - **Phase 7 — Signed MLIR Domain, Inter-Procedural Inlining, Batch Mode & CI:**
   Two's-complement signed interval domain (`engine/vcgen/signed_domain.mlir`),
   cycle-safe inter-procedural MIR call inlining, single-process `--batch` crate
-  mode, GitHub Actions CI, and head-to-head `bench_vs_anneal.py`.
+  mode, GitHub Actions CI, and head-to-head `bench_vs_anneal.sh`.
 
 ---
 

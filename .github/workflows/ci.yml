@@ -20,4 +20,4 @@ jobs:
           LLVM_BIN: /opt/homebrew/opt/llvm/bin
         run: |
           make all
-          python3 benchmarks/bench_scaling.py
+          bash benchmarks/bench_scaling.sh

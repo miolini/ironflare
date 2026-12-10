@@ -27,12 +27,15 @@ design decision must serve two simultaneous goals:
 - **All verifier logic, semantics, VCGen, solvers, arena allocators, hash
   tables, proof checkers, and cryptographic receipt generators MUST be authored
   in pure MLIR (`.mlir`) and pure LLVM IR (`.ll`).**
+- **Zero Python anywhere in IronFlare:** Do not add `.py` files, Python
+  shebangs, or Python dependencies anywhere in the repository (`tools/anneal-audit`
+  rejects them mechanically).
 - Do **not** sneak C, C++, Rust, Lean, or Python implementations into the
   verifier core (`trusted/` or `engine/`).
-- Shell scripts, Makefiles, and lightweight Python scripts are permitted
+- POSIX shell scripts (`bash`), `awk`, `jq`, and Makefiles are permitted
   **strictly** in `tools/`, `tests/`, and `benchmarks/` for build orchestration,
-  differential test harnesses, and benchmark measurement against `rustc`,
-  `Miri`, and `google/anneal`.
+  CLI wrapping, differential test harnesses, and benchmark measurement against
+  `rustc`, `Miri`, and `google/anneal`.
 
 ---
 
@@ -46,7 +49,7 @@ IronFlare enforces a strict, monotonic trust hierarchy:
 | **Ring-0 Semantics** | `trusted/semantics/` | Pure MLIR (`.mlir`) | **Trusted (Audited)** | Canonical Rust MIR operational semantics (Profile v1 scalar/UB rules, Profile v2 slices/arrays/raw-pointer provenance). |
 | **Ring-1 Ingestion** | `trusted/ir/` | Pure MLIR (`.mlir`) / LLVM IR (`.ll`) | **Trusted (Thin)** | Mechanical MIR-to-MLIR schema validation and fail-closed boundary checks. Zero semantic normalization. |
 | **Untrusted Engine** | `engine/vcgen/`, `engine/solver/`, `engine/passes/` | Pure MLIR (`.mlir`) / LLVM IR (`.ll`) | **Untrusted** | Linear-time SSA weakest-precondition VCGen, abstract interpretation, bitvector/interval/alias solvers, proof-certificate synthesis. |
-| **Verification & Bench** | `tests/`, `benchmarks/`, `tools/` | `.mlir`, `.ll`, `.sh`, `.py`, `Makefile` | **Untrusted** | Unit tests, differential harnesses (`rustc` / `Miri` / `google/anneal`), complexity and RSS benchmarks. |
+| **Verification & Bench** | `tests/`, `benchmarks/`, `tools/` | `.mlir`, `.ll`, `.sh`, `.awk`, `Makefile` | **Untrusted** | Unit tests, differential harnesses (`rustc` / `Miri` / `google/anneal`), complexity and RSS benchmarks. |
 
 **Dependency Rule:** Ring-0 may never depend on Ring-1, `engine/`, `tests/`, or
 `tools/`. Ring-1 may only depend on Ring-0. Any bug in `engine/` MUST be

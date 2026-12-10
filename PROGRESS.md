@@ -466,3 +466,37 @@ Implemented the next top 3 architectural upgrades:
 - `test_cli_parity.py`: **23/23 PASS**.
 - `diff_rustc.py`: **14/14 PASS** (added `signed_rem_min_overflow`,
   `signed_ashr_neg`, and `reversed_zero_guard`).
+
+---
+
+## 2026-12-09 — Phase 8: Complete Python Elimination (100% Pure LLVM IR, MLIR, Bash, AWK & jq)
+
+### Summary
+- Removed **all** Python files and dependencies from the entire repository
+  (`tools/ironflare_mir_extract.py`, `tests/test_cli_parity.py`,
+  `tests/diff_rustc.py`, `benchmarks/bench_scaling.py`,
+  `benchmarks/bench_vs_anneal.py`, `tools/__pycache__`).
+- Implemented native LLVM IR binary packer & benchmark generator
+  `tools/ifmr_pack.ll` (`build/bin/ifmr-pack`) supporting both text-to-IFMR
+  packing and `--chain <N> <out.ifmr>` generation in < 1 ms.
+- Rewrote all tooling, tests, and benchmarks in pure POSIX `bash` / `awk` / `jq`:
+  - `tools/mir_extract.awk` — Mechanical `rustc --emit=mir` parser, `SwitchInt`
+    branch-guard extractor, cycle-safe inter-procedural inliner, and spec parser.
+  - `tools/cargo-anneal` — Drop-in `cargo-anneal` / `cargo anneal` CLI in pure
+    `bash` + `jq`.
+  - `tools/anneal-audit` — Pure `bash` TCB auditor now mechanically enforcing
+    **zero Python** (forbidding `*.py`, `*.pyc`, `__pycache__`, and Python
+    shebangs across the entire repository).
+  - `tests/test_cli_parity.sh` (23 checks), `tests/diff_rustc.sh` (14 checks),
+    `benchmarks/bench_scaling.sh`, and `benchmarks/bench_vs_anneal.sh`.
+- Updated `AGENTS.md`, `Makefile`, `.gitignore`, `.github/workflows/ci.yml`,
+  and `README.md` to codify the zero-Python mandate.
+
+### Verification
+- Command: `make all && bash benchmarks/bench_vs_anneal.sh`
+- `tools/anneal-audit`: **PASS** (`7 .ll, 5 .mlir`, monotonic Ring-0 intact,
+  **zero Python**).
+- `tests/test_cli_parity.sh`: **23/23 PASS**.
+- `tests/diff_rustc.sh`: **14/14 PASS**.
+- `benchmarks/bench_vs_anneal.sh`: **PASS** (`50,000` MIR ops in `0.00 s` /
+  `6.56M` cycles, `3.69 MiB` Peak RSS).

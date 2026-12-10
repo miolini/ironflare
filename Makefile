@@ -27,7 +27,8 @@ GEN_DIR   := $(BUILD_DIR)/gen
 KERNEL_LL := $(wildcard trusted/kernel/*.ll)
 IR_LL     := $(wildcard trusted/ir/*.ll)
 ENGINE_LL := $(wildcard engine/solver/*.ll)
-ALL_LL    := $(KERNEL_LL) $(IR_LL) $(ENGINE_LL) $(wildcard tests/*.ll)
+TOOL_LL   := $(wildcard tools/*.ll)
+ALL_LL    := $(KERNEL_LL) $(IR_LL) $(ENGINE_LL) $(TOOL_LL) $(wildcard tests/*.ll)
 ALL_MLIR  := $(wildcard trusted/semantics/*.mlir trusted/ir/*.mlir engine/vcgen/*.mlir engine/passes/*.mlir)
 
 CORE_OBJS := \
@@ -45,7 +46,14 @@ CORE_OBJS := \
 
 all: verify core audit test
 
-core: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay
+core: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/ifmr-pack
+
+$(OBJ_DIR)/%.o: tools/%.ll | $(OBJ_DIR)
+	"$(OPT)" -O3 $< -o $(OBJ_DIR)/$*.bc
+	"$(LLC)" -O3 -filetype=obj $(OBJ_DIR)/$*.bc -o $@
+
+$(BIN_DIR)/ifmr-pack: $(OBJ_DIR)/ifmr_pack.o | $(BIN_DIR)
+	"$(CLANG)" -O3 $^ -o $@
 
 $(BIN_DIR)/ironflare-replay: $(OBJ_DIR)/arena.o $(OBJ_DIR)/sha256.o $(OBJ_DIR)/checker.o $(OBJ_DIR)/replay_main.o | $(BIN_DIR)
 	"$(CLANG)" -O3 $^ -o $@
@@ -138,13 +146,13 @@ test: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ironflare-replay $(BIN_DIR)/test_aren
 	@$(BIN_DIR)/test_pipeline
 	@echo "[test] PASS: test_pipeline"
 	@echo "[test] Running Drop-In cargo-anneal CLI parity & rustc MIR test suite..."
-	@python3 tests/test_cli_parity.py
+	@bash tests/test_cli_parity.sh
 	@echo "[test] Running Differential test suite vs rustc -O0/-O2..."
-	@python3 tests/diff_rustc.py
+	@bash tests/diff_rustc.sh
 
-bench: $(BIN_DIR)/ironflare-core $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
+bench: $(BIN_DIR)/ironflare-core $(BIN_DIR)/ifmr-pack $(BIN_DIR)/test_arena $(BIN_DIR)/test_checker $(BIN_DIR)/test_pipeline
 	@echo "[bench] Asymptotic scaling & Peak RSS benchmark (N = 100 .. 50,000 MIR ops):"
-	@python3 benchmarks/bench_scaling.py
+	@bash benchmarks/bench_scaling.sh
 	@echo "[bench] Ring-0 arena (65,536 inserts + 65,536 lookups + overflow):"
 	@/usr/bin/time -l $(BIN_DIR)/test_arena
 	@echo "[bench] Ring-0 checker (8 soundness checks + 10,000-step O(P) proof + SHA-256 receipt):"
